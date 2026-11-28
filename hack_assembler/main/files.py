@@ -1,0 +1,94 @@
+"""Publish complete Hack machine code through atomic file replacement."""
+
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from hack_assembler.errors import FileAccessError
+
+
+def write_output(source_path: Path, words: Sequence[str]) -> Path:
+    """Publish already encoded instructions beside their source file.
+
+    Args:
+        source_path: Path to the original assembly source file.
+        words: Complete sequence of validated 16-bit binary instructions.
+
+    Returns:
+        Path to the published Hack machine code file.
+
+    Raises:
+        FileAccessError: If source and destination refer to the same file,
+            or if an expected filesystem operation fails.
+    """
+    output_path = source_path.with_suffix(".hack")
+    _ensure_distinct_files(source_path, output_path)
+
+    payload = "".join(f"{word}\n" for word in words).encode("ascii")
+    temporary_path: Path | None = None
+
+    try:
+        with NamedTemporaryFile(
+            mode="wb",
+            dir=output_path.parent,
+            prefix=".hack-assembler-",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+
+            if temporary.write(payload) != len(payload):
+                raise OSError("incomplete temporary file write")
+
+        os.replace(temporary_path, output_path)
+        temporary_path = None
+
+    except OSError as error:
+        detail = error.strerror or str(error)
+        raise FileAccessError(
+            f"unable to publish output: {detail}.",
+            path=output_path,
+        ) from error
+
+    finally:
+        if temporary_path is not None:
+            _remove_temporary(temporary_path)
+
+    return output_path
+
+
+def _ensure_distinct_files(source_path: Path, output_path: Path) -> None:
+    try:
+        source_stat = source_path.stat()
+    except OSError as error:
+        detail = error.strerror or str(error)
+        raise FileAccessError(
+            f"unable to inspect source file: {detail}.",
+            path=source_path,
+        ) from error
+
+    try:
+        output_stat = output_path.stat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        detail = error.strerror or str(error)
+        raise FileAccessError(
+            f"unable to inspect output file: {detail}.",
+            path=output_path,
+        ) from error
+
+    if os.path.samestat(source_stat, output_stat):
+        raise FileAccessError(
+            "source and output refer to the same file.",
+            path=output_path,
+        )
+
+
+def _remove_temporary(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        # Cleanup must not replace the original publication failure.
+        pass
