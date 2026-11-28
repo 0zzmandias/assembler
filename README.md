@@ -145,7 +145,8 @@ Na raiz do repositório:
 O arquivo resultante será criado ao lado do arquivo-fonte, mantendo seu
 nome-base e substituindo a extensão `.asm` por `.hack`.
 
-Por exemplo:
+Por exemplo, supondo que o arquivo-fonte exista no diretório `exemplos`
+(o diretório é ilustrativo e não integra o repositório):
 
 ```bash
 ./assembler exemplos/Add.asm
@@ -490,6 +491,11 @@ são rejeitados durante a montagem da Etapa 1.
 A validação utiliza expressões regulares com correspondência integral,
 verificações explícitas de delimitadores e enumerações de mnemônicos.
 
+A normalização das computações separa os fragmentos pelos operadores
+`!`, `+`, `-`, `&` e `|`, preservando os operadores. Em seguida, remove
+os espaços e tabulações das extremidades dos fragmentos e recompõe a
+expressão, sem eliminar espaços internos de unidades léxicas.
+
 ### 6.5. Definições compartilhadas e codificação
 
 O módulo `isa.py` concentra os limites arquiteturais e as enumerações
@@ -596,6 +602,9 @@ do sistema de arquivos.
 
 ### 6.9. Complexidade e determinismo
 
+A normalização de uma expressão de computação com comprimento `m`
+possui complexidade temporal `O(m)` e utiliza espaço adicional `O(m)`.
+
 Após a análise sintática, a montagem sem símbolos percorre as
 instruções uma única vez.
 
@@ -692,7 +701,7 @@ formatação, análise estática e tipagem por não possuir a extensão `.py`.
 ### 7.4. Resultados dos testes automatizados
 
 Resultados registrados em 28 de novembro de 2026, no commit
-[`c9783cb`](https://github.com/0zzmandias/assembler/commit/c9783cbef43b7418a149b3401ab6ab6c3e37e516).
+[`712ad36`](https://github.com/0zzmandias/assembler/commit/712ad36e0c15bd705932395b5c2bd38a35d3ad9a).
 
 Ambiente local: Debian GNU/Linux 13, Python 3.13.5.
 
@@ -701,14 +710,14 @@ Ambiente local: Debian GNU/Linux 13, Python 3.13.5.
 | `test_isa.py` | 62 |
 | `test_errors.py` | 20 |
 | `test_instructions.py` | 31 |
-| `test_parser.py` | 211 |
+| `test_parser.py` | 241 |
 | `test_encoder.py` | 1855 |
 | `test_files.py` | 30 |
 | `test_assembly.py` | 12 |
 | `test_cli.py` | 20 |
 | `test_assembler.py` | 34 |
 | `test_cli_execution.py` | 36 |
-| **Total** | **2311** |
+| **Total** | **2341** |
 
 Os testes de integração incluem 11 casos destinados ao próprio script
 de comparação oficial, utilizando uma referência simulada e resultados
@@ -723,7 +732,7 @@ disponibilidade do Java e do montador oficial.
 | Ruff Formatter | 25 arquivos conformes |
 | Ruff Linter | Nenhuma violação |
 | mypy strict | 24 arquivos sem erros |
-| pytest | 2311 testes aprovados |
+| pytest | 2341 testes aprovados |
 | Cobertura global mínima de 95% | Aprovada |
 
 ### 7.5. Cobertura de código
@@ -773,14 +782,14 @@ Cada job verifica:
 7. Cobertura global mínima de 95%.
 
 Resultados da execução
-[46156085432](https://github.com/0zzmandias/assembler/actions/runs/46156085432),
-associada ao commit `c9783cb`:
+[46158290370](https://github.com/0zzmandias/assembler/actions/runs/46158290370),
+associada ao commit `712ad36`:
 
 | Python | Testes aprovados | Cobertura | Estado |
 |---|---:|---:|---|
-| 3.11.18 | 2311/2311 | 100% | Aprovado |
-| 3.12.16 | 2311/2311 | 100% | Aprovado |
-| 3.13.18 | 2311/2311 | 100% | Aprovado |
+| 3.11.18 | 2341/2341 | 100% | Aprovado |
+| 3.12.16 | 2341/2341 | 100% | Aprovado |
+| 3.13.18 | 2341/2341 | 100% | Aprovado |
 
 Todas as verificações do workflow foram aprovadas nas três versões.
 
@@ -902,7 +911,9 @@ wc -l "$VERIFY_DIR"/reference/*.hack
 | **Total** | **27530** | **468010** | **4/4** | **4/4** |
 
 As quatro comparações foram aprovadas em 28 de novembro de 2026,
-com OpenJDK 21.0.13.1.
+com OpenJDK 21.0.13.1. A revalidação no commit `712ad36` confirmou
+também a igualdade byte a byte com os quatro binários gerados na
+validação anterior, sem divergências nas oito comparações com `diff`.
 
 A quantidade total de instruções corresponde à soma dos quatro
 programas independentes, e não a um único programa carregado na ROM.
@@ -922,7 +933,13 @@ Para abrir o emulador:
 ```
 
 Os arquivos `.hack` a serem carregados estão no subdiretório `ours`
-produzido pela comparação oficial.
+produzido pela comparação oficial. Utilize **File → Load Program**
+para carregar um arquivo `.hack` e **File → Load Script** para
+carregar um arquivo de teste `.tst`.
+
+Quando for necessário inicializar manualmente posições da RAM,
+selecione `Program flow`, edite os valores e confirme com Enter
+antes de selecionar `No animation` e iniciar a execução.
 
 O CPU Emulator também permite executar scripts de teste pelo terminal:
 
@@ -938,8 +955,10 @@ artefatos temporários, mantidos fora do repositório.
 
 #### Add
 
-O programa foi executado pela interface gráfica, utilizando seis
-passos de instrução.
+O programa foi executado pela interface gráfica e, na revalidação,
+por um script de teste com seis ciclos de instrução. A saída do
+CPU Emulator foi idêntica ao arquivo de comparação, incluindo a
+conferência independente com `diff`.
 
 | Elemento | Esperado | Obtido |
 |---|---:|---:|
@@ -956,8 +975,8 @@ O programa foi executado pelo terminal, utilizando um script com
 três cenários independentes de comparação.
 
 Para cada cenário, o PC foi reinicializado em zero, RAM[0] e RAM[1]
-receberam os valores de entrada, RAM[2] foi inicializada em zero e
-foram executados 16 ciclos.
+receberam os valores de entrada e RAM[2] foi inicializada em zero.
+Após a execução, foi verificado o resultado em RAM[2].
 
 | RAM[0] | RAM[1] | RAM[2] esperado | RAM[2] obtido |
 |---:|---:|---:|---:|
@@ -995,7 +1014,11 @@ esperadas para um retângulo de largura 16 e altura 4, bem como
 A saída do CPU Emulator foi idêntica ao arquivo de comparação,
 incluindo a conferência independente com `diff`.
 
-**Resultado:** aprovado mediante verificação da memória de vídeo.
+A verificação gráfica complementar, com RAM[0] igual a 128,
+confirmou a exibição do retângulo na tela Hack.
+
+**Resultado:** aprovado mediante verificação da memória de vídeo
+e inspeção gráfica.
 
 #### PongL
 
@@ -1020,10 +1043,14 @@ de referência e a execução do binário produzido pelo montador
 deste projeto.
 
 Em seguida, o programa produzido por este montador foi executado
-pela interface gráfica, com velocidade máxima e animação desativada.
+pela interface gráfica, em uma nova sessão, com velocidade máxima
+e animação desativada. A captura do teclado físico foi habilitada
+pelo controle situado abaixo da tela simulada.
 
-A verificação interativa confirmou a movimentação da bola e a
-resposta da barra às setas esquerda e direita.
+A verificação interativa confirmou a exibição do jogo, a movimentação
+da bola e a resposta da barra às setas do teclado. Na revalidação,
+a saída do script também coincidiu integralmente com as amostras
+de referência, incluindo a conferência independente com `diff`.
 
 A comparação de estados verifica a equivalência das amostras de
 execução, enquanto a verificação interativa confirma o comportamento
@@ -1050,14 +1077,6 @@ Os testes oficiais contemplam os quatro programas sem símbolos
 do Project 06. Os programas com símbolos serão validados após
 a implementação da Etapa 2.
 
-A normalização de espaços em instruções C utiliza uma expressão
-regular que pode apresentar custo quadrático em determinadas
-entradas inválidas com sequências muito longas de espaços.
-
-Essa limitação não afetou as traduções oficiais nem os resultados
-funcionais registrados, mas permanece sujeita à revisão de eficiência
-antes do fechamento definitivo da Etapa 1.
-
 A cobertura integral dos módulos de produção não elimina a
 necessidade de auditoria técnica, revisão dos contratos e análise
 de casos extremos.
@@ -1074,14 +1093,14 @@ As duas etapas serão identificadas por tags:
 
 | Tag | Escopo | Estado |
 |---|---|---|
-| `etapa1` | Montador sem símbolos | Aguardando fechamento definitivo |
+| `etapa1` | Montador sem símbolos | Implementação validada |
 | `etapa2` | Montador completo com símbolos | Não implementada |
 
 As tags identificarão os commits efetivamente validados de cada
 etapa.
 
 Os resultados de testes apresentados nesta documentação correspondem
-às verificações realizadas no commit `c9783cb`.
+às verificações realizadas no commit `712ad36`.
 
 ## 9. Referências
 
