@@ -1,5 +1,6 @@
 """Unit tests for eager parsing of Hack assembly source files."""
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
@@ -513,9 +514,80 @@ def test_directory_cannot_be_parsed_as_file(
     with pytest.raises(FileAccessError) as caught:
         Parser(tmp_path)
 
-    assert "unable to read file" in caught.value.message
+    assert caught.value.message == "unable to read file: source is not a regular file."
     assert caught.value.path == tmp_path
-    assert isinstance(caught.value.__cause__, OSError)
+    assert caught.value.line_number is None
+    assert caught.value.source_text is None
+    assert caught.value.__cause__ is None
+
+
+@pytest.mark.parametrize("via_symlink", [False, True])
+def test_fifo_is_rejected_before_opening(
+    source_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    via_symlink: bool,
+) -> None:
+    fifo = source_file.with_name("Pipe.asm") if via_symlink else source_file
+    os.mkfifo(fifo)
+    if via_symlink:
+        source_file.symlink_to(fifo.name)
+
+    def fail_open(
+        self: Path,
+        *args: object,
+        **kwargs: object,
+    ) -> NoReturn:
+        pytest.fail("non-regular source must not be opened")
+
+    monkeypatch.setattr(Path, "open", fail_open)
+
+    with pytest.raises(FileAccessError, match="source is not a regular file") as caught:
+        Parser(source_file)
+
+    assert caught.value.path == source_file
+    assert caught.value.line_number is None
+    assert caught.value.source_text is None
+    assert fifo.is_fifo()
+    assert source_file.is_symlink() == via_symlink
+
+
+def test_symlink_to_regular_source(source_file: Path) -> None:
+    target = source_file.with_name("Target.asm")
+    original = b"@2\nD=A\n"
+    target.write_bytes(original)
+    source_file.symlink_to(target.name)
+
+    assert tuple(Parser(source_file)) == (
+        AInstruction(1, "@2", 2),
+        CInstruction(2, "D=A", Dest.D, Comp.A, None),
+    )
+    assert source_file.is_symlink()
+    assert target.read_bytes() == original
+
+
+def test_dangling_source_symlink(source_file: Path) -> None:
+    source_file.symlink_to("Missing.asm")
+
+    with pytest.raises(FileAccessError, match="file not found") as caught:
+        Parser(source_file)
+
+    assert caught.value.path == source_file
+    assert isinstance(caught.value.__cause__, FileNotFoundError)
+    assert source_file.is_symlink()
+
+
+@pytest.mark.parametrize("invalid_name", ["Invalid\x00.asm", "Invalid\ud800.asm"])
+def test_invalid_source_path(tmp_path: Path, invalid_name: str) -> None:
+    source = tmp_path / invalid_name
+
+    with pytest.raises(FileAccessError, match="invalid source path") as caught:
+        Parser(source)
+
+    assert caught.value.path == source
+    assert caught.value.line_number is None
+    assert caught.value.source_text is None
+    assert isinstance(caught.value.__cause__, ValueError)
+    assert not list(tmp_path.iterdir())
 
 
 def test_invalid_utf8_source(
@@ -531,18 +603,22 @@ def test_invalid_utf8_source(
     assert isinstance(caught.value.__cause__, UnicodeDecodeError)
 
 
+@pytest.mark.parametrize("operation", ["stat", "open"])
 def test_read_failure_without_strerror(
     source_file: Path,
     monkeypatch: pytest.MonkeyPatch,
+    operation: str,
 ) -> None:
-    def fail_open(
+    source_file.write_text("@2", encoding="utf-8")
+
+    def fail_access(
         self: Path,
         *args: object,
         **kwargs: object,
     ) -> NoReturn:
         raise OSError("simulated read failure")
 
-    monkeypatch.setattr(Path, "open", fail_open)
+    monkeypatch.setattr(Path, operation, fail_access)
 
     with pytest.raises(FileAccessError) as caught:
         Parser(source_file)

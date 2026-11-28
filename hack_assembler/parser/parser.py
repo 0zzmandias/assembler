@@ -7,6 +7,7 @@ source information without resolving symbols or producing machine code.
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from stat import S_ISREG
 from typing import Final
 
 from hack_assembler.errors import AssemblerSyntaxError, FileAccessError
@@ -45,11 +46,14 @@ class Parser:
 
         Raises:
             AssemblerSyntaxError: If an instruction is malformed.
-            FileAccessError: If the source cannot be read or decoded.
+            FileAccessError: If the path is invalid, the source is not a regular
+                file, or the source cannot be read or decoded.
         """
         instructions: list[Instruction] = []
 
         try:
+            _validate_source_path(path)
+
             with path.open(
                 "r",
                 encoding="utf-8-sig",
@@ -92,6 +96,21 @@ class Parser:
     def __iter__(self) -> Iterator[Instruction]:
         """Return an independent iterator over the parsed instructions."""
         return iter(self._instructions)
+
+
+def _validate_source_path(path: Path) -> None:
+    """Reject invalid paths and non-regular files before opening the source."""
+    try:
+        mode = path.stat().st_mode
+
+    except ValueError as error:
+        raise FileAccessError("invalid source path.", path=path) from error
+
+    if not S_ISREG(mode):
+        raise FileAccessError(
+            "unable to read file: source is not a regular file.",
+            path=path,
+        )
 
 
 def _parse_line(
