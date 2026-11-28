@@ -27,7 +27,7 @@ from hack_assembler.parser.instructions import (
 
 _SYMBOL_PATTERN: Final = re.compile(r"[A-Za-z_.$:][A-Za-z0-9_.$:]*")
 _DECIMAL_PATTERN: Final = re.compile(r"[0-9]+")
-_OPERATOR_WHITESPACE: Final = re.compile(r"[ \t]*([!+\-&|])[ \t]*")
+_COMPUTATION_OPERATOR: Final = re.compile(r"([!+\-&|])")
 
 
 class Parser:
@@ -229,9 +229,11 @@ def _parse_comp(text: str) -> Comp:
     if not text:
         raise AssemblerSyntaxError("missing computation mnemonic.")
 
-    # Normalize whitespace around operators without joining fragments
-    # of otherwise indivisible lexical units.
-    normalized = _OPERATOR_WHITESPACE.sub(r"\1", text)
+    # Split on operators and trim fragment boundaries in linear time
+    # without joining fragments of indivisible lexical units.
+    normalized = "".join(
+        part.strip(" \t") for part in _COMPUTATION_OPERATOR.split(text)
+    )
 
     try:
         return Comp(normalized)

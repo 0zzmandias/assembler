@@ -709,3 +709,71 @@ def test_parser_is_not_its_own_iterator(
     assert not hasattr(parser, "__next__")
     assert not hasattr(parser, "advance")
     assert not hasattr(parser, "hasMoreInstructions")
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [" " * 16000, "\t" * 16000, " \t" * 8000],
+    ids=["spaces", "tabs", "mixed"],
+)
+@pytest.mark.parametrize(
+    ("template", "comp"),
+    [
+        ("!{gap}M", Comp.NOT_M),
+        ("-{gap}M", Comp.NEG_M),
+        ("D{gap}+{gap}M", Comp.D_PLUS_M),
+        ("M{gap}-{gap}D", Comp.M_MINUS_D),
+        ("D{gap}&{gap}A", Comp.D_AND_A),
+        ("D{gap}|{gap}M", Comp.D_OR_M),
+    ],
+)
+def test_long_computation_whitespace_is_normalized(
+    source_file: Path,
+    gap: str,
+    template: str,
+    comp: Comp,
+) -> None:
+    expression = template.format(gap=gap)
+    source = f"\tD = {expression} ; JNE // valid computation"
+    source_file.write_text(f"// first line\n\n{source}\n", encoding="utf-8")
+
+    assert tuple(Parser(source_file)) == (
+        CInstruction(3, source, Dest.D, comp, Jump.JNE),
+    )
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [" " * 16000, "\t" * 16000, " \t" * 8000],
+    ids=["spaces", "tabs", "mixed"],
+)
+@pytest.mark.parametrize(
+    ("template", "normalized_template"),
+    [
+        ("D{gap}M", "D{gap}M"),
+        ("1{gap}0", "1{gap}0"),
+        ("D{gap}M + 1", "D{gap}M+1"),
+        ("D +{gap}+ 1", "D++1"),
+    ],
+)
+def test_long_invalid_computations_preserve_diagnostics(
+    source_file: Path,
+    gap: str,
+    template: str,
+    normalized_template: str,
+) -> None:
+    expression = template.format(gap=gap)
+    normalized = normalized_template.format(gap=gap)
+    source = f"\tD = {expression} ; JNE // invalid computation"
+    source_file.write_text(f"// first line\n\n{source}\n", encoding="utf-8")
+
+    with pytest.raises(AssemblerSyntaxError) as caught:
+        Parser(source_file)
+
+    error = caught.value
+
+    assert error.message == f"invalid computation mnemonic '{normalized}'."
+    assert error.path == source_file
+    assert error.line_number == 3
+    assert error.source_text == source
+    assert isinstance(error.__cause__, AssemblerSyntaxError)
