@@ -38,8 +38,14 @@ class SymbolTable:
             )
 
         if not MIN_A_ADDRESS <= address <= MAX_A_ADDRESS:
+            try:
+                address_text = str(address)
+            except ValueError:
+                # Python may limit decimal conversion of very large integers.
+                address_text = "(too large to display in decimal)"
+
             raise SymbolResolutionError(
-                f"address {address} for symbol '{symbol}' is outside the valid range "
+                f"address {address_text} for symbol '{symbol}' is outside the valid range "
                 f"({MIN_A_ADDRESS}-{MAX_A_ADDRESS})."
             )
 

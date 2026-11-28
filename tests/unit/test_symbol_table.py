@@ -1,5 +1,6 @@
 """Unit tests for Hack symbol storage and lookup."""
 
+import sys
 from typing import Final, cast
 
 import pytest
@@ -89,7 +90,15 @@ def test_missing_symbol_lookup_does_not_insert_entry() -> None:
     assert table.get_address("missing") == 42
 
 
-@pytest.mark.parametrize("address", [16, 17])
+@pytest.mark.parametrize(
+    "address",
+    [
+        16,
+        17,
+        pytest.param(10**5000, id="oversized-positive"),
+        pytest.param(-(10**5000), id="oversized-negative"),
+    ],
+)
 def test_duplicate_entry_preserves_existing_address(address: int) -> None:
     table = SymbolTable()
     table.add_entry("counter", 16)
@@ -156,6 +165,44 @@ def test_out_of_range_address_does_not_change_table(address: int) -> None:
     assert table.contains("invalid") is False
     assert table.get_address("existing") == 42
     assert table.get_address("SCREEN") == 16384
+
+    table.add_entry("invalid", 17)
+
+    assert table.get_address("invalid") == 17
+
+
+@pytest.mark.parametrize("sign", [1, -1], ids=["positive", "negative"])
+def test_oversized_address_does_not_change_table(sign: int) -> None:
+    table = SymbolTable()
+    table.add_entry("existing", 42)
+    address = sign * 10**5000
+    previous_limit = sys.get_int_max_str_digits()
+    test_limit = sys.int_info.str_digits_check_threshold
+
+    try:
+        sys.set_int_max_str_digits(test_limit)
+
+        with pytest.raises(ValueError):
+            str(address)
+
+        with pytest.raises(SymbolResolutionError) as caught:
+            table.add_entry("invalid", address)
+
+        assert sys.get_int_max_str_digits() == test_limit
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
+
+    assert caught.value.message == (
+        "address (too large to display in decimal) for symbol 'invalid' "
+        "is outside the valid range (0-32767)."
+    )
+    assert caught.value.path is None
+    assert caught.value.line_number is None
+    assert caught.value.source_text is None
+    assert not table.contains("invalid")
+    assert table.get_address("existing") == 42
+    assert table.get_address("SCREEN") == 16384
+    assert table._symbols == {**_EXPECTED_PREDEFINED, "existing": 42}
 
     table.add_entry("invalid", 17)
 
