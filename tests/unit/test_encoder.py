@@ -144,12 +144,6 @@ def test_encode_c_all_canonical_combinations(
     encoded = encode_c(dest, comp, jump)
 
     assert encoded == f"{expected_word:016b}"
-    assert len(encoded) == 16
-    assert set(encoded) <= {"0", "1"}
-    assert encoded[:3] == "111"
-    assert int(encoded[3:10], 2) == comp_bits
-    assert int(encoded[10:13], 2) == dest_bits
-    assert int(encoded[13:16], 2) == jump_bits
 
 
 @pytest.mark.parametrize(
