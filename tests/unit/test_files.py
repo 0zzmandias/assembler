@@ -96,6 +96,126 @@ def test_missing_source_is_rejected(tmp_path: Path) -> None:
     assert not list(tmp_path.iterdir())
 
 
+def test_regular_source_symlink_is_accepted(source_file: Path) -> None:
+    source = source_file.with_name("Linked.asm")
+    source.symlink_to(source_file.name)
+    output = source.with_suffix(".hack")
+
+    assert write_output(source, _WORDS) == output
+    assert source.is_symlink()
+    assert source.samefile(source_file)
+    assert source_file.read_bytes() == _SOURCE_BYTES
+    assert output.read_bytes() == _EXPECTED_BYTES
+    assert set(source.parent.iterdir()) == {source, source_file, output}
+
+
+def test_dangling_source_symlink_is_rejected(tmp_path: Path) -> None:
+    source = tmp_path / "Program.asm"
+    target = tmp_path / "Missing.asm"
+    source.symlink_to(target.name)
+    output = source.with_suffix(".hack")
+    output.write_bytes(_OLD_OUTPUT)
+
+    with pytest.raises(FileAccessError, match="unable to inspect source") as caught:
+        write_output(source, _WORDS)
+
+    assert caught.value.path == source
+    assert isinstance(caught.value.__cause__, FileNotFoundError)
+    assert source.is_symlink()
+    assert source.readlink() == Path(target.name)
+    assert not target.exists()
+    assert output.read_bytes() == _OLD_OUTPUT
+    assert set(tmp_path.iterdir()) == {source, output}
+
+
+@pytest.mark.parametrize("kind", ["directory", "fifo", "socket"])
+@pytest.mark.parametrize("via_symlink", [False, True])
+def test_non_regular_source_is_rejected_before_publication(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    via_symlink: bool,
+) -> None:
+    source = tmp_path / "Program.asm"
+    output = source.with_suffix(".hack")
+    target = source.with_name("Special") if via_symlink else source
+    if kind == "directory":
+        target.mkdir()
+        (target / "Keep.txt").write_bytes(b"keep")
+    elif kind == "fifo":
+        os.mkfifo(target)
+    else:
+        monkeypatch.chdir(tmp_path)
+        with socket.socket(socket.AF_UNIX) as endpoint:
+            endpoint.bind(target.name)
+
+    if via_symlink:
+        source.symlink_to(target.name)
+    output.write_bytes(_OLD_OUTPUT)
+    original_stat = target.stat()
+
+    def unexpected_temporary(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail("a temporary file must not be created for a non-regular source")
+
+    monkeypatch.setattr(files, "NamedTemporaryFile", unexpected_temporary)
+
+    with pytest.raises(FileAccessError, match="source is not a regular file") as caught:
+        write_output(source, _WORDS)
+
+    assert caught.value.path == source
+    assert caught.value.line_number is None
+    assert caught.value.source_text is None
+    assert caught.value.__cause__ is None
+    assert source.is_symlink() == via_symlink
+    assert os.path.samestat(target.stat(), original_stat)
+    assert target.stat().st_mode == original_stat.st_mode
+    if kind == "directory":
+        assert (target / "Keep.txt").read_bytes() == b"keep"
+    assert output.read_bytes() == _OLD_OUTPUT
+    assert set(tmp_path.iterdir()) == {source, output, target}
+
+
+@pytest.mark.parametrize("name", [".", "/"])
+def test_source_without_filename_is_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    source = Path(name)
+
+    with pytest.raises(FileAccessError, match="source is not a regular file") as caught:
+        write_output(source, _WORDS)
+
+    assert caught.value.path == source
+    assert caught.value.__cause__ is None
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("name", "error_type"),
+    [
+        pytest.param("Invalid\x00.asm", ValueError, id="nul"),
+        pytest.param("Invalid\ud800.asm", UnicodeEncodeError, id="surrogate"),
+    ],
+)
+def test_invalid_source_path_is_rejected(
+    tmp_path: Path,
+    name: str,
+    error_type: type[ValueError],
+) -> None:
+    source = tmp_path / name
+
+    with pytest.raises(FileAccessError, match="invalid source path") as caught:
+        write_output(source, _WORDS)
+
+    assert caught.value.path == source
+    assert caught.value.line_number is None
+    assert caught.value.source_text is None
+    assert isinstance(caught.value.__cause__, error_type)
+    assert not list(tmp_path.iterdir())
+
+
 def test_same_path_is_rejected(tmp_path: Path) -> None:
     source = tmp_path / "Program.hack"
     source.write_bytes(_SOURCE_BYTES)

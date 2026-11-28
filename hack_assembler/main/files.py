@@ -20,12 +20,12 @@ def write_output(source_path: Path, words: Sequence[str]) -> Path:
         Path to the published Hack machine code file.
 
     Raises:
-        FileAccessError: If source and destination refer to the same file,
-            the destination resolves to a non-regular file, or an expected
-            filesystem operation fails.
+        FileAccessError: If the source path is invalid, the source or an
+            existing destination resolves to a non-regular file, source and
+            destination refer to the same file, or an expected filesystem
+            operation fails.
     """
-    output_path = source_path.with_suffix(".hack")
-    _validate_output_path(source_path, output_path)
+    output_path = _validate_paths(source_path)
 
     payload = "".join(f"{word}\n" for word in words).encode("ascii")
     temporary_path: Path | None = None
@@ -60,9 +60,11 @@ def write_output(source_path: Path, words: Sequence[str]) -> Path:
     return output_path
 
 
-def _validate_output_path(source_path: Path, output_path: Path) -> None:
+def _validate_paths(source_path: Path) -> Path:
     try:
         source_stat = source_path.stat()
+    except ValueError as error:
+        raise FileAccessError("invalid source path.", path=source_path) from error
     except OSError as error:
         detail = error.strerror or str(error)
         raise FileAccessError(
@@ -70,10 +72,17 @@ def _validate_output_path(source_path: Path, output_path: Path) -> None:
             path=source_path,
         ) from error
 
+    if not S_ISREG(source_stat.st_mode):
+        raise FileAccessError(
+            "unable to publish output: source is not a regular file.",
+            path=source_path,
+        )
+
+    output_path = source_path.with_suffix(".hack")
     try:
         output_stat = output_path.stat()
     except FileNotFoundError:
-        return
+        return output_path
     except OSError as error:
         detail = error.strerror or str(error)
         raise FileAccessError(
@@ -92,6 +101,8 @@ def _validate_output_path(source_path: Path, output_path: Path) -> None:
             "unable to publish output: destination is not a regular file.",
             path=output_path,
         )
+
+    return output_path
 
 
 def _remove_temporary(path: Path) -> None:
