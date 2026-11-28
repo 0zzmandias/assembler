@@ -1,4 +1,4 @@
-"""Compare assembler output with the official Nand2Tetris reference."""
+"""Compare Hack binaries with the official reference and equivalent programs."""
 
 import argparse
 import shutil
@@ -13,6 +13,14 @@ _PROGRAMS = (
     Path("max/MaxL.asm"),
     Path("rect/RectL.asm"),
     Path("pong/PongL.asm"),
+    Path("max/Max.asm"),
+    Path("rect/Rect.asm"),
+    Path("pong/Pong.asm"),
+)
+_EQUIVALENT_PAIRS = (
+    (Path("max/Max.asm"), Path("max/MaxL.asm")),
+    (Path("rect/Rect.asm"), Path("rect/RectL.asm")),
+    (Path("pong/Pong.asm"), Path("pong/PongL.asm")),
 )
 
 
@@ -82,8 +90,20 @@ def _compare_program(source: Path, tool: Path, work_dir: Path) -> int:
     return len(actual)
 
 
+def _compare_equivalent(first: Path, second: Path, work_dir: Path) -> int:
+    """Compare two outputs produced by our assembler, not the reference."""
+    actual = _read_output(work_dir / "ours" / first.name, "assembler")
+    expected = _read_output(work_dir / "ours" / second.name, "assembler")
+    if actual != expected:
+        raise VerificationError(
+            f"binary mismatch: {first.with_suffix('.hack').name}={len(actual)} bytes, "
+            f"{second.with_suffix('.hack').name}={len(expected)} bytes"
+        )
+    return len(actual)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Compare all Stage 1 official programs in an isolated, new directory.
+    """Compare all official programs and equivalent pairs in a new directory.
 
     Args:
         argv: Arguments excluding the script name, or None to use sys.argv.
@@ -125,7 +145,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
-    passed = 0
+    verified: set[Path] = set()
     for relative in _PROGRAMS:
         try:
             size = _compare_program(programs / relative, tool, work_dir)
@@ -133,11 +153,31 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"[FAIL] {relative.name}: {error}", file=sys.stderr)
         else:
             print(f"[PASS] {relative.name}: {size} bytes identical")
-            passed += 1
+            verified.add(relative)
 
-    print(f"{passed}/{len(_PROGRAMS)} comparisons passed")
+    equivalent = 0
+    for first, second in _EQUIVALENT_PAIRS:
+        pair = f"{first.stem}.hack == {second.stem}.hack"
+        if first not in verified or second not in verified:
+            print(
+                f"[SKIP] {pair}: reference comparison not passed",
+                file=sys.stderr,
+            )
+            continue
+        try:
+            size = _compare_equivalent(first, second, work_dir)
+        except (OSError, VerificationError) as error:
+            print(f"[FAIL] {pair}: {error}", file=sys.stderr)
+        else:
+            print(f"[PASS] {pair}: {size} bytes identical")
+            equivalent += 1
+
+    print(f"{len(verified)}/{len(_PROGRAMS)} comparisons passed")
+    print(f"{equivalent}/{len(_EQUIVALENT_PAIRS)} equivalences passed")
     print(f"Results: {work_dir}")
-    return 0 if passed == len(_PROGRAMS) else 1
+    if len(verified) == len(_PROGRAMS) and equivalent == len(_EQUIVALENT_PAIRS):
+        return 0
+    return 1
 
 
 if __name__ == "__main__":

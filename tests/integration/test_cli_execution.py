@@ -20,11 +20,27 @@ _ADD_EXPECTED = (
 )
 _OLD_OUTPUT = b"0000000000000001\n"
 
-_OFFICIAL_PROGRAMS = (
-    "add/Add.asm",
-    "max/MaxL.asm",
-    "rect/RectL.asm",
-    "pong/PongL.asm",
+_MAX_EXPECTED = (
+    b"0000000000000000\n1111110000010000\n0000000000000000\n1110101010000111\n"
+)
+_RECT_EXPECTED = b"0100000000000000\n1110111010001000\n"
+_PONG_EXPECTED = (
+    b"0000000000010000\n1110111111001000\n0000000000010000\n1111110000010000\n"
+)
+# Small independent fixtures, not copies of the official programs.
+_OFFICIAL_CASES = {
+    "add/Add.asm": (_ADD_SOURCE, _ADD_EXPECTED),
+    "max/MaxL.asm": (b"@0\nD=M\n@0\n0;JMP\n", _MAX_EXPECTED),
+    "rect/RectL.asm": (b"@16384\nM=-1\n", _RECT_EXPECTED),
+    "pong/PongL.asm": (b"@16\nM=1\n@16\nD=M\n", _PONG_EXPECTED),
+    "max/Max.asm": (b"(START)\n@R0\nD=M\n@START\n0;JMP\n", _MAX_EXPECTED),
+    "rect/Rect.asm": (b"@SCREEN\nM=-1\n", _RECT_EXPECTED),
+    "pong/Pong.asm": (b"@counter\nM=1\n@counter\nD=M\n", _PONG_EXPECTED),
+}
+_EQUIVALENT_PAIRS = (
+    ("Max.hack", "MaxL.hack"),
+    ("Rect.hack", "RectL.hack"),
+    ("Pong.hack", "PongL.hack"),
 )
 _VERIFY_SCRIPT = _PROJECT_ROOT / "scripts" / "verify_official.py"
 
@@ -305,12 +321,17 @@ def official_fixture(tmp_path: Path) -> Path:
     tools.mkdir(parents=True)
     tool = tools / "Assembler.sh"
     # A deterministic stand-in, not the official reference implementation.
-    tool.write_bytes(b'cat > "${1%.asm}.hack" <<EOF\n' + _ADD_EXPECTED + b"EOF\n")
-    for relative in _OFFICIAL_PROGRAMS:
+    tool.write_bytes(
+        b'name=${1##*/}\ncp -- "${0%/*}/expected/${name%.asm}.hack" "${1%.asm}.hack"\n'
+    )
+    expected_dir = tools / "expected"
+    expected_dir.mkdir()
+    for relative, (original, expected) in _OFFICIAL_CASES.items():
         source = root / "projects" / "6" / relative
         source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(_ADD_SOURCE)
+        source.write_bytes(original)
         source.with_suffix(".hack").write_bytes(_OLD_OUTPUT)
+        (expected_dir / source.with_suffix(".hack").name).write_bytes(expected)
     return root
 
 
@@ -336,9 +357,9 @@ def _run_verification(
 
 
 def _assert_official_inputs_unchanged(programs: Path) -> None:
-    for relative in _OFFICIAL_PROGRAMS:
+    for relative, (original, _) in _OFFICIAL_CASES.items():
         source = programs / relative
-        assert source.read_bytes() == _ADD_SOURCE
+        assert source.read_bytes() == original
         assert source.with_suffix(".hack").read_bytes() == _OLD_OUTPUT
 
 
@@ -362,14 +383,21 @@ def test_official_verification_success(
 
     assert result.returncode == 0
     assert result.stderr == ""
-    assert "4/4 comparisons passed" in result.stdout
-    for relative in _OFFICIAL_PROGRAMS:
+    assert "7/7 comparisons passed" in result.stdout
+    assert "3/3 equivalences passed" in result.stdout
+    assert result.stdout.count("[PASS]") == 10
+    for relative, (original, expected) in _OFFICIAL_CASES.items():
         name = Path(relative).name
         assert f"[PASS] {name}" in result.stdout
         for directory in ("ours", "reference"):
             source = work_dir / directory / name
-            assert source.read_bytes() == _ADD_SOURCE
-            assert source.with_suffix(".hack").read_bytes() == _ADD_EXPECTED
+            assert source.read_bytes() == original
+            assert source.with_suffix(".hack").read_bytes() == expected
+    for first, second in _EQUIVALENT_PAIRS:
+        assert f"[PASS] {first} == {second}" in result.stdout
+        left = (work_dir / "ours" / first).read_bytes()
+        right = (work_dir / "ours" / second).read_bytes()
+        assert left == right
     _assert_official_inputs_unchanged(programs)
 
 
@@ -385,7 +413,7 @@ def test_official_verification_invalid_paths(
         (root / "tools" / "Assembler.sh").unlink()
         message = "missing official assembler"
     elif problem == "program":
-        (root / "projects" / "6" / _OFFICIAL_PROGRAMS[-1]).unlink()
+        (root / "projects" / "6" / "pong/Pong.asm").unlink()
         message = "missing official program"
     elif problem == "existing":
         work_dir.mkdir()
@@ -433,27 +461,101 @@ def test_official_verification_reference_failure(
     result = _run_verification(root, root.parent / "results", execution_env)
 
     assert result.returncode == 1
-    assert result.stderr.count("[FAIL]") == 4
+    assert result.stderr.count("[FAIL]") == 7
+    assert result.stderr.count("[SKIP]") == 3
     assert message in result.stderr
-    assert "0/4 comparisons passed" in result.stdout
+    assert "0/7 comparisons passed" in result.stdout
+    assert "0/3 equivalences passed" in result.stdout
     _assert_official_inputs_unchanged(root / "projects" / "6")
 
 
+@pytest.mark.parametrize(
+    ("relative", "equivalences"), [("add/Add.asm", 3), ("max/Max.asm", 2)]
+)
 def test_official_verification_assembler_failure(
     official_fixture: Path,
     execution_env: dict[str, str],
+    relative: str,
+    equivalences: int,
 ) -> None:
     root = official_fixture
-    invalid = root / "projects" / "6" / _OFFICIAL_PROGRAMS[0]
+    invalid = root / "projects" / "6" / relative
     invalid.write_bytes(b"D=M+2\n")
     work_dir = root.parent / "results"
 
     result = _run_verification(root, work_dir, execution_env)
 
     assert result.returncode == 1
-    assert "[FAIL] Add.asm: assembler exited with 1" in result.stderr
-    assert "3/4 comparisons passed" in result.stdout
-    assert not (work_dir / "ours" / "Add.hack").exists()
-    assert not (work_dir / "reference" / "Add.hack").exists()
+    assert f"[FAIL] {invalid.name}: assembler exited with 1" in result.stderr
+    assert "6/7 comparisons passed" in result.stdout
+    assert f"{equivalences}/3 equivalences passed" in result.stdout
+    assert result.stderr.count("[SKIP]") == 3 - equivalences
+    output_name = invalid.with_suffix(".hack").name
+    assert not (work_dir / "ours" / output_name).exists()
+    assert not (work_dir / "reference" / output_name).exists()
     assert invalid.read_bytes() == b"D=M+2\n"
     assert invalid.with_suffix(".hack").read_bytes() == _OLD_OUTPUT
+
+
+@pytest.mark.parametrize(
+    ("relative", "symbolic_name"),
+    [
+        ("max/MaxL.asm", "Max.hack"),
+        ("rect/RectL.asm", "Rect.hack"),
+        ("pong/PongL.asm", "Pong.hack"),
+    ],
+)
+def test_official_verification_equivalence_failure(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+    relative: str,
+    symbolic_name: str,
+) -> None:
+    root = official_fixture
+    source = root / "projects" / "6" / relative
+    original, expected = _OFFICIAL_CASES[relative]
+    # Both versions still match their own reference, but no longer each other.
+    modified = b"@32767\n" + original.split(b"\n", 1)[1]
+    modified_expected = b"0111111111111111\n" + expected.split(b"\n", 1)[1]
+    output_name = source.with_suffix(".hack").name
+    source.write_bytes(modified)
+    (root / "tools" / "expected" / output_name).write_bytes(modified_expected)
+    work_dir = root.parent / "results"
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 1
+    assert "7/7 comparisons passed" in result.stdout
+    assert "2/3 equivalences passed" in result.stdout
+    assert result.stderr.count("[FAIL]") == 1
+    assert f"[FAIL] {symbolic_name} == {output_name}: binary mismatch" in result.stderr
+    assert "[SKIP]" not in result.stderr
+    actual = (work_dir / "ours" / output_name).read_bytes()
+    symbolic = (work_dir / "ours" / symbolic_name).read_bytes()
+    assert actual == modified_expected
+    assert symbolic == expected
+    assert len(actual) == len(symbolic)
+    assert actual != symbolic
+    assert source.read_bytes() == modified
+    assert source.with_suffix(".hack").read_bytes() == _OLD_OUTPUT
+
+
+def test_official_verification_skips_unverified_pair(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+) -> None:
+    root = official_fixture
+    (root / "tools" / "expected" / "Max.hack").write_bytes(_OLD_OUTPUT)
+    work_dir = root.parent / "results"
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 1
+    assert "6/7 comparisons passed" in result.stdout
+    assert "2/3 equivalences passed" in result.stdout
+    assert "[FAIL] Max.asm: binary mismatch" in result.stderr
+    assert "[SKIP] Max.hack == MaxL.hack" in result.stderr
+    assert "[PASS] Max.hack == MaxL.hack" not in result.stdout
+    assert (work_dir / "ours" / "Max.hack").read_bytes() == _MAX_EXPECTED
+    assert (work_dir / "ours" / "MaxL.hack").read_bytes() == _MAX_EXPECTED
+    _assert_official_inputs_unchanged(root / "projects" / "6")
