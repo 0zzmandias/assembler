@@ -172,6 +172,117 @@ def test_expected_processing_errors(
     assert capsys.readouterr() == ("", expected)
 
 
+@pytest.mark.parametrize(
+    ("unsafe", "escaped"),
+    [
+        ("\x00", r"\x00"),
+        ("\x07", r"\x07"),
+        ("\x08", r"\x08"),
+        ("\n", r"\n"),
+        ("\r", r"\r"),
+        ("\x1b[31m", r"\x1b[31m"),
+        ("\x7f", r"\x7f"),
+        ("\x9b", r"\x9b"),
+        ("\u202e", r"\u202e"),
+        ("\u2066", r"\u2066"),
+        ("\udcff", r"\udcff"),
+        ("\u2028", r"\u2028"),
+        ("\u2029", r"\u2029"),
+    ],
+)
+@pytest.mark.parametrize("explicit_path", [False, True])
+def test_unsafe_diagnostic_characters_are_escaped(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    unsafe: str,
+    escaped: str,
+    explicit_path: bool,
+) -> None:
+    source = Path(f"Input{unsafe}.asm")
+    error_path = Path(f"Output{unsafe}.hack") if explicit_path else None
+    message = f"invalid {unsafe} mnemonic."
+    source_text = f"\tD={unsafe} // comentário"
+    error = AssemblerSyntaxError(
+        message, path=error_path, line_number=3, source_text=source_text
+    )
+
+    def fail_assembly(path: Path) -> NoReturn:
+        assert path == source
+        raise error
+
+    monkeypatch.setattr(cli, "assemble", fail_assembly)
+
+    assert main([str(source)]) == 1
+    location = f"Output{escaped}.hack" if explicit_path else f"Input{escaped}.asm"
+    assert capsys.readouterr() == (
+        "",
+        f"{location}:3: error: invalid {escaped} mnemonic.\n"
+        f"    \tD={escaped} // comentário\n",
+    )
+    assert error.path == error_path
+    assert error.message == message
+    assert error.line_number == 3
+    assert error.source_text == source_text
+    assert str(error) == message
+
+
+def test_diagnostic_preserves_unicode_and_literal_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = Path("Análise 漢字.asm")
+    message = r"símbolo inválido β 😀 \x1b"
+    source_text = "\t  D=β // ação 😀\u00a0"
+    error = AssemblerSyntaxError(message, path=path, source_text=source_text)
+
+    def fail_assembly(source: Path) -> NoReturn:
+        raise error
+
+    monkeypatch.setattr(cli, "assemble", fail_assembly)
+
+    assert main([str(path)]) == 1
+    assert capsys.readouterr() == (
+        "",
+        f"{path}: error: {message}\n    {source_text}\n",
+    )
+
+
+def test_tabs_are_escaped_outside_source_context(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    error = AssemblerError("invalid\tmessage", path=Path("Tab\t.asm"))
+
+    def fail_assembly(path: Path) -> NoReturn:
+        raise error
+
+    monkeypatch.setattr(cli, "assemble", fail_assembly)
+
+    assert main(["Program.asm"]) == 1
+    assert capsys.readouterr() == ("", "Tab\\t.asm: error: invalid\\tmessage\n")
+
+
+def test_usage_error_escapes_external_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def unexpected_assembly(path: Path) -> NoReturn:
+        pytest.fail("incorrect usage must not invoke assembly")
+
+    monkeypatch.setattr(cli, "assemble", unexpected_assembly)
+
+    with pytest.raises(SystemExit) as caught:
+        main(["Program.asm", "extra\x1b[31m\n\u202e"])
+
+    assert caught.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "usage: assembler [-h] SOURCE.asm\n"
+        "assembler: error: unrecognized arguments: extra\\x1b[31m\\n\\u202e\n"
+    )
+
+
 def test_unexpected_error_is_not_hidden(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

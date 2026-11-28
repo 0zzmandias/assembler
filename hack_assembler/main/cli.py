@@ -4,9 +4,18 @@ import argparse
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NoReturn
+from unicodedata import category
 
 from hack_assembler.errors import AssemblerError
 from hack_assembler.main.assembly import assemble
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """Escape external text in command-line usage errors."""
+
+    def error(self, message: str) -> NoReturn:
+        super().error(_escape_diagnostic(message))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -21,7 +30,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     Raises:
         SystemExit: With code zero for help or two for incorrect usage.
     """
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="assembler",
         description="Assemble a Hack .asm file into a .hack file.",
         allow_abbrev=False,
@@ -43,12 +52,29 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _format_error(error: AssemblerError, source_path: Path) -> str:
-    location = str(error.path if error.path is not None else source_path)
+    location = _escape_diagnostic(
+        str(error.path if error.path is not None else source_path)
+    )
     if error.line_number is not None:
         location += f":{error.line_number}"
 
-    diagnostic = f"{location}: error: {error.message}"
+    diagnostic = f"{location}: error: {_escape_diagnostic(error.message)}"
     if error.source_text is not None:
-        diagnostic += f"\n    {error.source_text}"
+        diagnostic += "\n    " + _escape_diagnostic(
+            error.source_text, preserve_tabs=True
+        )
 
     return diagnostic
+
+
+def _escape_diagnostic(text: str, *, preserve_tabs: bool = False) -> str:
+    """Render control, format, surrogate and line-separator characters visibly."""
+    parts: list[str] = []
+    for character in text:
+        if character == "\t" and preserve_tabs:
+            parts.append(character)
+        elif category(character) in {"Cc", "Cf", "Cs", "Zl", "Zp"}:
+            parts.append(ascii(character)[1:-1])
+        else:
+            parts.append(character)
+    return "".join(parts)
