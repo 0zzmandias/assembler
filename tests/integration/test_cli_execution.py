@@ -20,6 +20,14 @@ _ADD_EXPECTED = (
 )
 _OLD_OUTPUT = b"0000000000000001\n"
 
+_OFFICIAL_PROGRAMS = (
+    "add/Add.asm",
+    "max/MaxL.asm",
+    "rect/RectL.asm",
+    "pong/PongL.asm",
+)
+_VERIFY_SCRIPT = _PROJECT_ROOT / "scripts" / "verify_official.py"
+
 
 @pytest.fixture
 def execution_env() -> dict[str, str]:
@@ -236,3 +244,164 @@ def test_publication_failure(tmp_path: Path, execution_env: dict[str, str]) -> N
     assert source.read_bytes() == _ADD_SOURCE
     assert child.read_bytes() == b"keep"
     assert set(tmp_path.iterdir()) == {source, output}
+
+
+@pytest.fixture
+def official_fixture(tmp_path: Path) -> Path:
+    root = tmp_path / "fake installation"
+    tools = root / "tools"
+    tools.mkdir(parents=True)
+    tool = tools / "Assembler.sh"
+    # A deterministic stand-in, not the official reference implementation.
+    tool.write_bytes(b'cat > "${1%.asm}.hack" <<EOF\n' + _ADD_EXPECTED + b"EOF\n")
+    for relative in _OFFICIAL_PROGRAMS:
+        source = root / "projects" / "6" / relative
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(_ADD_SOURCE)
+        source.with_suffix(".hack").write_bytes(_OLD_OUTPUT)
+    return root
+
+
+def _run_verification(
+    root: Path,
+    work_dir: Path,
+    env: dict[str, str],
+    *extra: str,
+) -> subprocess.CompletedProcess[str]:
+    return _run(
+        [
+            str(_VERIFY_SCRIPT),
+            "--nand2tetris-root",
+            str(root),
+            "--work-dir",
+            str(work_dir),
+            *extra,
+        ],
+        root.parent,
+        env,
+        executable=sys.executable,
+    )
+
+
+def _assert_official_inputs_unchanged(programs: Path) -> None:
+    for relative in _OFFICIAL_PROGRAMS:
+        source = programs / relative
+        assert source.read_bytes() == _ADD_SOURCE
+        assert source.with_suffix(".hack").read_bytes() == _OLD_OUTPUT
+
+
+@pytest.mark.parametrize("custom_programs", [False, True])
+def test_official_verification_success(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+    custom_programs: bool,
+) -> None:
+    root = official_fixture
+    programs = root / "projects" / "6"
+    extra: list[str] = []
+    if custom_programs:
+        custom = root.parent / "custom programs"
+        programs.rename(custom)
+        programs = custom
+        extra = ["--programs-dir", str(programs)]
+    work_dir = root.parent / "results"
+
+    result = _run_verification(root, work_dir, execution_env, *extra)
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert "4/4 comparisons passed" in result.stdout
+    for relative in _OFFICIAL_PROGRAMS:
+        name = Path(relative).name
+        assert f"[PASS] {name}" in result.stdout
+        for directory in ("ours", "reference"):
+            source = work_dir / directory / name
+            assert source.read_bytes() == _ADD_SOURCE
+            assert source.with_suffix(".hack").read_bytes() == _ADD_EXPECTED
+    _assert_official_inputs_unchanged(programs)
+
+
+@pytest.mark.parametrize("problem", ["tool", "program", "existing", "inside"])
+def test_official_verification_invalid_paths(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+    problem: str,
+) -> None:
+    root = official_fixture
+    work_dir = root.parent / "results"
+    if problem == "tool":
+        (root / "tools" / "Assembler.sh").unlink()
+        message = "missing official assembler"
+    elif problem == "program":
+        (root / "projects" / "6" / _OFFICIAL_PROGRAMS[-1]).unlink()
+        message = "missing official program"
+    elif problem == "existing":
+        work_dir.mkdir()
+        (work_dir / "Keep.txt").write_bytes(b"keep")
+        message = "File exists"
+    else:
+        work_dir = root / "results"
+        message = "work directory must be outside"
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert "[PASS]" not in result.stdout
+    if problem == "existing":
+        assert (work_dir / "Keep.txt").read_bytes() == b"keep"
+        assert set(work_dir.iterdir()) == {work_dir / "Keep.txt"}
+    else:
+        assert not work_dir.exists()
+
+
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [
+        (
+            b'echo "reference failed" >&2\nexit 7\n',
+            "official assembler exited with 7",
+        ),
+        (b"exit 0\n", "did not generate"),
+        (b': > "${1%.asm}.hack"\n', "generated an empty output"),
+        (
+            b'printf "0000000000000000\\n" > "${1%.asm}.hack"\n',
+            "binary mismatch",
+        ),
+    ],
+)
+def test_official_verification_reference_failure(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+    script: bytes,
+    message: str,
+) -> None:
+    root = official_fixture
+    (root / "tools" / "Assembler.sh").write_bytes(script)
+    result = _run_verification(root, root.parent / "results", execution_env)
+
+    assert result.returncode == 1
+    assert result.stderr.count("[FAIL]") == 4
+    assert message in result.stderr
+    assert "0/4 comparisons passed" in result.stdout
+    _assert_official_inputs_unchanged(root / "projects" / "6")
+
+
+def test_official_verification_assembler_failure(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+) -> None:
+    root = official_fixture
+    invalid = root / "projects" / "6" / _OFFICIAL_PROGRAMS[0]
+    invalid.write_bytes(b"D=M+2\n")
+    work_dir = root.parent / "results"
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 1
+    assert "[FAIL] Add.asm: assembler exited with 1" in result.stderr
+    assert "3/4 comparisons passed" in result.stdout
+    assert not (work_dir / "ours" / "Add.hack").exists()
+    assert not (work_dir / "reference" / "Add.hack").exists()
+    assert invalid.read_bytes() == b"D=M+2\n"
+    assert invalid.with_suffix(".hack").read_bytes() == _OLD_OUTPUT
