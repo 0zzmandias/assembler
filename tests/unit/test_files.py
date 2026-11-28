@@ -2,6 +2,7 @@
 
 import errno
 import os
+import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -144,20 +145,88 @@ def test_output_symlink_to_unrelated_file_is_replaced(source_file: Path) -> None
     assert source_file.read_bytes() == _SOURCE_BYTES
 
 
-def test_output_directory_is_preserved(source_file: Path) -> None:
+def test_dangling_output_symlink_is_replaced(source_file: Path) -> None:
     output = source_file.with_suffix(".hack")
-    output.mkdir()
-    child = output / "Keep.txt"
-    child.write_bytes(b"keep")
+    target = source_file.with_name("Missing.hack")
+    output.symlink_to(target.name)
 
-    with pytest.raises(FileAccessError, match="unable to publish output") as caught:
+    assert write_output(source_file, _WORDS) == output
+    assert not output.is_symlink()
+    assert output.read_bytes() == _EXPECTED_BYTES
+    assert not target.exists()
+    assert source_file.read_bytes() == _SOURCE_BYTES
+    assert set(source_file.parent.iterdir()) == {source_file, output}
+
+
+@pytest.mark.parametrize("via_symlink", [False, True])
+def test_output_directory_is_preserved(
+    source_file: Path,
+    via_symlink: bool,
+) -> None:
+    output = source_file.with_suffix(".hack")
+    target = output.with_name("Directory") if via_symlink else output
+    target.mkdir()
+    child = target / "Keep.txt"
+    child.write_bytes(b"keep")
+    if via_symlink:
+        output.symlink_to(target.name)
+
+    with pytest.raises(
+        FileAccessError, match="destination is not a regular file"
+    ) as caught:
         write_output(source_file, _WORDS)
 
     assert caught.value.path == output
-    assert isinstance(caught.value.__cause__, OSError)
+    assert caught.value.__cause__ is None
+    assert output.is_symlink() == via_symlink
+    assert target.is_dir()
     assert child.read_bytes() == b"keep"
     assert source_file.read_bytes() == _SOURCE_BYTES
-    assert set(source_file.parent.iterdir()) == {source_file, output}
+    assert set(source_file.parent.iterdir()) == {source_file, output, target}
+
+
+@pytest.mark.parametrize("kind", ["fifo", "socket"])
+@pytest.mark.parametrize("via_symlink", [False, True])
+def test_special_output_is_preserved_before_publication(
+    source_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    via_symlink: bool,
+) -> None:
+    output = source_file.with_suffix(".hack")
+    target = output.with_name("Special") if via_symlink else output
+    if kind == "fifo":
+        os.mkfifo(target)
+    else:
+        # Relative socket paths avoid the Unix-domain socket path-length limit.
+        monkeypatch.chdir(target.parent)
+        with socket.socket(socket.AF_UNIX) as endpoint:
+            endpoint.bind(target.name)
+
+    if via_symlink:
+        output.symlink_to(target.name)
+
+    original_stat = target.stat()
+
+    def unexpected_temporary(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail("a temporary file must not be created for a special destination")
+
+    monkeypatch.setattr(files, "NamedTemporaryFile", unexpected_temporary)
+
+    with pytest.raises(
+        FileAccessError, match="destination is not a regular file"
+    ) as caught:
+        write_output(source_file, _WORDS)
+
+    assert caught.value.path == output
+    assert caught.value.line_number is None
+    assert caught.value.source_text is None
+    assert caught.value.__cause__ is None
+    assert output.is_symlink() == via_symlink
+    assert os.path.samestat(target.stat(), original_stat)
+    assert target.stat().st_mode == original_stat.st_mode
+    assert source_file.read_bytes() == _SOURCE_BYTES
+    assert set(source_file.parent.iterdir()) == {source_file, output, target}
 
 
 @pytest.mark.parametrize("target", ["source", "output"])

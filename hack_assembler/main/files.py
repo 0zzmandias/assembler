@@ -3,6 +3,7 @@
 import os
 from collections.abc import Sequence
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 
 from hack_assembler.errors import FileAccessError
@@ -20,10 +21,11 @@ def write_output(source_path: Path, words: Sequence[str]) -> Path:
 
     Raises:
         FileAccessError: If source and destination refer to the same file,
-            or if an expected filesystem operation fails.
+            the destination resolves to a non-regular file, or an expected
+            filesystem operation fails.
     """
     output_path = source_path.with_suffix(".hack")
-    _ensure_distinct_files(source_path, output_path)
+    _validate_output_path(source_path, output_path)
 
     payload = "".join(f"{word}\n" for word in words).encode("ascii")
     temporary_path: Path | None = None
@@ -58,7 +60,7 @@ def write_output(source_path: Path, words: Sequence[str]) -> Path:
     return output_path
 
 
-def _ensure_distinct_files(source_path: Path, output_path: Path) -> None:
+def _validate_output_path(source_path: Path, output_path: Path) -> None:
     try:
         source_stat = source_path.stat()
     except OSError as error:
@@ -82,6 +84,12 @@ def _ensure_distinct_files(source_path: Path, output_path: Path) -> None:
     if os.path.samestat(source_stat, output_stat):
         raise FileAccessError(
             "source and output refer to the same file.",
+            path=output_path,
+        )
+
+    if not S_ISREG(output_stat.st_mode):
+        raise FileAccessError(
+            "unable to publish output: destination is not a regular file.",
             path=output_path,
         )
 
