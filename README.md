@@ -60,6 +60,8 @@ implementa adicionalmente:
 - Montagem em duas passagens.
 - Rejeição de rótulos duplicados e redefinições de símbolos predefinidos.
 - Verificação dos limites de alocação automática de variáveis.
+- Validação de arquivos regulares de entrada e de destinos de saída.
+- Tratamento de caminhos inválidos e apresentação segura de diagnósticos.
 - Comparação dos sete programas oficiais com o montador de referência.
 - Comparação de equivalência entre programas com e sem símbolos.
 
@@ -75,7 +77,8 @@ algoritmo de montagem.
 
 - Python 3.11 ou superior.
 - Ambiente Linux com suporte à execução de scripts Python.
-- Acesso de leitura ao arquivo-fonte e de escrita ao diretório de saída.
+- Arquivo-fonte regular e acessível para leitura.
+- Permissão de escrita no diretório de saída.
 
 O montador utiliza exclusivamente a biblioteca padrão do Python e não
 necessita de compilação, instalação de pacotes externos ou empacotamento.
@@ -210,8 +213,10 @@ options:
   -h, --help  show this help message and exit
 ```
 
-Diretórios, múltiplos arquivos e extensões diferentes de `.asm` não são
-entradas válidas para a montagem.
+A montagem aceita apenas um arquivo regular com extensão `.asm`,
+incluindo links simbólicos que apontem para arquivos regulares.
+Diretórios, arquivos especiais, múltiplos argumentos de arquivo e
+extensões diferentes de `.asm` não são entradas válidas.
 
 ### 4.3. Exemplos de tradução
 
@@ -312,6 +317,7 @@ alocação de variáveis e a ausência de código binário associado
 | Característica | Comportamento |
 |---|---|
 | Extensão de entrada | `.asm` |
+| Tipo de arquivo-fonte | Regular, diretamente ou por link simbólico válido |
 | Codificação de entrada | UTF-8, com ou sem BOM |
 | Terminadores de entrada | LF, CRLF ou CR |
 | Comentários | Iniciados por `//` |
@@ -321,7 +327,7 @@ alocação de variáveis e a ausência de código binário associado
 | Largura de cada instrução binária | 16 bits |
 | Declarações de rótulos | Não produzem palavras binárias |
 | Programa sem instruções executáveis | Arquivo de saída vazio, se válido |
-| Saída preexistente | Substituída após montagem bem-sucedida |
+| Saída preexistente | Substituição atômica conforme a política da seção 6.8 |
 | Falha de processamento | Não publica uma saída parcial |
 
 Cada instrução binária é seguida por uma quebra de linha, inclusive a
@@ -356,7 +362,8 @@ Program.asm:3: error: symbol 'SCREEN' is already defined at address 16384.
 ```
 
 Quando disponíveis, os diagnósticos incluem o caminho do arquivo,
-o número da linha física e seu conteúdo original.
+o número da linha física e seu conteúdo original, com representação
+visível de caracteres que possam interferir na apresentação do terminal.
 
 ## 5. Arquitetura
 
@@ -560,6 +567,13 @@ estruturados de instruções.
 Existe equivalência funcional, mas não equivalência literal de
 assinaturas.
 
+Antes da abertura, o Parser consulta os metadados do caminho com
+`Path.stat()`, seguindo links simbólicos. Apenas arquivos regulares
+são aceitos. Diretórios e objetos especiais, como FIFOs, são rejeitados
+antes da leitura, evitando bloqueio ao abrir uma entrada desse tipo.
+Caminhos inválidos, links sem alvo existente e falhas de acesso são
+comunicados por `FileAccessError`.
+
 A análise é realizada durante a construção do Parser, e as instruções
 resultantes são armazenadas em uma tupla.
 
@@ -705,6 +719,16 @@ As exceções de resolução e codificação recebem o contexto da
 instrução que originou a falha, preservando sua categoria e sua
 causa original por encadeamento quando pertinente.
 
+A CLI representa de forma visível caracteres Unicode das categorias
+`Cc`, `Cf`, `Cs`, `Zl` e `Zp` nos caminhos, mensagens e trechos de
+origem dos diagnósticos, inclusive nos erros de uso da interface.
+Caracteres de controle, marcas de formatação, substitutos Unicode
+(surrogates) e separadores de linha ou parágrafo são convertidos em
+sequências de escape. Por exemplo, ESC é apresentado como `\x1b`.
+Tabulações são preservadas somente no trecho de origem, e os demais
+caracteres Unicode permanecem inalterados. A formatação não modifica
+os atributos das exceções nem o conteúdo do arquivo-fonte.
+
 A CLI não intercepta indiscriminadamente exceções inesperadas de
 programação.
 
@@ -727,8 +751,23 @@ antes da substituição.
 Falhas de resolução de símbolos em qualquer passagem impedem o
 início da publicação.
 
-A implementação verifica também se origem e destino correspondem ao
-mesmo arquivo, incluindo aliases por links simbólicos ou físicos.
+Antes de criar o arquivo temporário, a implementação verifica os
+metadados da origem e do destino. A política de publicação é:
+
+| Destino | Comportamento |
+|---|---|
+| Inexistente | Criação do arquivo de saída |
+| Arquivo regular distinto da origem | Substituição atômica |
+| Link simbólico para arquivo regular distinto da origem | Substituição do link, sem modificar seu alvo |
+| Link simbólico sem alvo existente | Substituição do link por arquivo regular |
+| Mesmo arquivo que a origem, inclusive por link simbólico ou físico | Rejeição |
+| Diretório ou objeto especial, inclusive por link simbólico | Rejeição |
+
+A verificação segue links simbólicos para identificar o alvo e utiliza
+`os.path.samestat()` para detectar aliases da origem. A publicação não
+segue o link de destino ao executar `os.replace()`. FIFOs, sockets e
+outros destinos não regulares são rejeitados antes da criação do
+arquivo temporário.
 
 Em caso de falha, tenta remover o arquivo temporário sem ocultar a
 exceção original.
@@ -813,6 +852,11 @@ operação pública para substituir ou remover registros existentes.
 
 A validação lexical dos nomes permanece responsabilidade do Parser.
 A tabela verifica a unicidade dos nomes e a validade dos endereços.
+Endereços fora do intervalo permitido geram `SymbolResolutionError`,
+inclusive quando a conversão decimal do inteiro é impedida pelo limite
+de dígitos do Python. Nesse caso, o diagnóstico indica que o valor é
+grande demais para exibição decimal, sem modificar a configuração do
+interpretador nem a tabela.
 
 As políticas de resolução são:
 
@@ -943,6 +987,11 @@ São verificados programas com 32768 instruções executáveis,
 tentativas de exceder a ROM, alocações de 16368 variáveis e
 tentativas de registrar uma variável adicional.
 
+Os testes de robustez incluem caminhos inválidos, entradas e destinos
+não regulares, links simbólicos válidos e sem alvo, aliases da origem,
+valores inteiros cuja conversão decimal excede o limite do Python e
+caracteres de controle ou formatação nos diagnósticos da CLI.
+
 ### 7.2. Codificação exaustiva
 
 As instruções A são verificadas em todo o intervalo de endereços
@@ -960,6 +1009,15 @@ todos os campos canônicos:
 
 As 1792 combinações canônicas são comparadas com expectativas
 independentes da implementação de produção.
+
+Além dos testes unitários, dois testes de integração percorrem o
+fluxo completo de montagem: um programa contém as 32768 instruções A
+numéricas distintas, ocupando toda a ROM, e outro contém as 1792
+combinações canônicas de instruções C. Os arquivos resultantes são
+comparados byte a byte com resultados esperados independentes do
+Encoder, totalizando 34560 palavras binárias verificadas nos dois
+programas. Também são verificadas a preservação dos arquivos-fonte
+e a ausência de arquivos residuais.
 
 Também são verificados aliases, valores inválidos, limites numéricos,
 formato binário e completude das tabelas.
@@ -1009,7 +1067,7 @@ formatação, análise estática e tipagem por não possuir a extensão `.py`.
 
 Resultados registrados em 28 de novembro de 2026, correspondentes
 à implementação e às verificações do commit
-[`67b34e8`](https://github.com/0zzmandias/assembler/commit/67b34e8c86b565ecd3e7c54621e3f2f1c15cca12).
+[`5c660bc`](https://github.com/0zzmandias/assembler/commit/5c660bce6cba9a6d4448b7fef55a38f72452e18f).
 
 Ambiente local: Debian GNU/Linux 13, Python 3.13.5.
 
@@ -1018,17 +1076,17 @@ Ambiente local: Debian GNU/Linux 13, Python 3.13.5.
 | `test_isa.py` | 66 |
 | `test_errors.py` | 30 |
 | `test_instructions.py` | 31 |
-| `test_parser.py` | 241 |
+| `test_parser.py` | 248 |
 | `test_encoder.py` | 1855 |
-| `test_files.py` | 30 |
-| `test_symbol_table.py` | 95 |
+| `test_files.py` | 36 |
+| `test_symbol_table.py` | 99 |
 | `test_assembly.py` | 10 |
-| `test_cli.py` | 22 |
-| `test_assembler.py` | 51 |
-| `test_cli_execution.py` | 45 |
-| **Total** | **2476** |
+| `test_cli.py` | 51 |
+| `test_assembler.py` | 53 |
+| `test_cli_execution.py` | 50 |
+| **Total** | **2529** |
 
-Os testes de integração incluem 16 casos destinados ao próprio script
+Os testes de integração incluem 21 casos destinados ao próprio script
 de comparação oficial, utilizando uma referência simulada e resultados
 binários conhecidos.
 
@@ -1038,6 +1096,9 @@ disponibilidade do Java e do montador oficial.
 As verificações abrangem comparações bem-sucedidas, entradas
 inexistentes, diretórios inadequados, falhas do montador, falhas da
 referência, saídas ausentes ou vazias e divergências entre binários.
+Também abrangem timeout simulado de subprocessos, alteração de cada
+cópia de trabalho, ausência do Bash no `PATH` e rejeição de diretório
+de trabalho dentro de um diretório de programas externo à instalação.
 
 Também são verificadas divergências entre programas equivalentes
 mesmo quando cada programa individualmente coincide com sua
@@ -1049,7 +1110,7 @@ respectiva referência.
 | Ruff Formatter | 28 arquivos conformes |
 | Ruff Linter | Nenhuma violação |
 | mypy strict | 27 arquivos sem erros |
-| pytest | 2476 testes aprovados |
+| pytest | 2529 testes aprovados |
 | Cobertura global mínima de 95% | Aprovada |
 
 ### 7.5. Cobertura de código
@@ -1063,14 +1124,14 @@ respectiva referência.
 | `isa.py` | 56 | 0 | 100% |
 | `main/__init__.py` | 0 | 0 | 100% |
 | `main/assembly.py` | 49 | 18 | 100% |
-| `main/cli.py` | 27 | 6 | 100% |
-| `main/files.py` | 43 | 6 | 100% |
+| `main/cli.py` | 41 | 12 | 100% |
+| `main/files.py` | 46 | 8 | 100% |
 | `parser/__init__.py` | 3 | 0 | 100% |
 | `parser/instructions.py` | 21 | 0 | 100% |
-| `parser/parser.py` | 106 | 38 | 100% |
+| `parser/parser.py` | 115 | 40 | 100% |
 | `symbol_table/__init__.py` | 2 | 0 | 100% |
-| `symbol_table/symbol_table.py` | 20 | 6 | 100% |
-| **Total** | **365** | **84** | **100%** |
+| `symbol_table/symbol_table.py` | 24 | 6 | 100% |
+| **Total** | **395** | **94** | **100%** |
 
 A cobertura é medida sobre o pacote de produção `hack_assembler`,
 incluindo linhas e ramificações.
@@ -1101,14 +1162,14 @@ Cada job verifica:
 7. Cobertura global mínima de 95%.
 
 Resultados da execução
-[46164594720](https://github.com/0zzmandias/assembler/actions/runs/46164594720),
-associada ao commit `67b34e8`:
+[46170937180](https://github.com/0zzmandias/assembler/actions/runs/46170937180),
+associada ao commit `5c660bc`:
 
 | Python | Testes aprovados | Cobertura | Estado |
 |---|---:|---:|---|
-| 3.11.18 | 2476/2476 | 100% | Aprovado |
-| 3.12.16 | 2476/2476 | 100% | Aprovado |
-| 3.13.18 | 2476/2476 | 100% | Aprovado |
+| 3.11.18 | 2529/2529 | 100% | Aprovado |
+| 3.12.16 | 2529/2529 | 100% | Aprovado |
+| 3.13.18 | 2529/2529 | 100% | Aprovado |
 
 Todas as verificações do workflow foram aprovadas nas três versões.
 
@@ -1303,7 +1364,8 @@ programas independentes, e não a um único programa carregado na ROM.
 ### 7.8. Validação funcional no CPU Emulator
 
 Além da equivalência binária, os sete arquivos produzidos pelo
-montador foram executados no CPU Emulator oficial.
+montador na validação registrada na seção 7.7 (commit `67b34e8`)
+foram executados no CPU Emulator oficial.
 
 Para abrir o emulador:
 
@@ -1509,8 +1571,11 @@ Os resultados da primeira etapa incluem 2341 testes automatizados,
 100% de cobertura de produção, quatro comparações com o montador
 oficial e quatro verificações funcionais no CPU Emulator.
 
-Os resultados apresentados para o montador completo correspondem
-às verificações da implementação publicada no commit `67b34e8`.
+Os resultados automatizados e de integração contínua do montador
+completo correspondem ao commit `5c660bc`. As comparações com o
+montador oficial e a validação funcional no CPU Emulator registradas
+nas seções 7.7 e 7.8 correspondem ao commit `67b34e8`; a repetição
+dessas verificações na revisão final integra o encerramento técnico.
 
 As tags identificam revisões específicas do código, preservando
 as versões validadas de cada etapa.
