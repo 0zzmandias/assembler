@@ -1,9 +1,13 @@
 """Integration tests for the executable Hack assembler interface."""
 
 import os
+import runpy
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -559,3 +563,113 @@ def test_official_verification_skips_unverified_pair(
     assert (work_dir / "ours" / "Max.hack").read_bytes() == _MAX_EXPECTED
     assert (work_dir / "ours" / "MaxL.hack").read_bytes() == _MAX_EXPECTED
     _assert_official_inputs_unchanged(root / "projects" / "6")
+
+
+def test_official_verification_timeout(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = official_fixture
+    work_dir = root.parent / "results"
+    namespace = runpy.run_path(str(_VERIFY_SCRIPT))
+    main = cast(Callable[[list[str]], int], namespace["main"])
+    monkeypatch.setenv("PATH", execution_env["PATH"])
+    runner = Mock(side_effect=subprocess.TimeoutExpired("assembler", 120))
+    monkeypatch.setattr(subprocess, "run", runner)
+
+    assert main(["--nand2tetris-root", str(root), "--work-dir", str(work_dir)]) == 1
+
+    captured = capsys.readouterr()
+    assert runner.call_count == 7
+    assert "0/7 comparisons passed" in captured.out
+    assert "0/3 equivalences passed" in captured.out
+    assert "[PASS]" not in captured.out
+    assert captured.err.count("[FAIL]") == 7
+    assert captured.err.count("[SKIP]") == 3
+    for relative in _OFFICIAL_CASES:
+        name = Path(relative).name
+        assert f"[FAIL] {name}: assembler timed out\n" in captured.err
+    assert not list(work_dir.rglob("*.hack"))
+    _assert_official_inputs_unchanged(root / "projects" / "6")
+
+
+@pytest.mark.parametrize("modified_copy", ["ours", "reference"])
+def test_official_verification_detects_source_changes(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+    modified_copy: str,
+) -> None:
+    root = official_fixture
+    tool = root / "tools" / "Assembler.sh"
+    target = '"${1%/*}/../ours/$name"' if modified_copy == "ours" else '"$1"'
+    tool.write_bytes(
+        tool.read_bytes()
+        + (
+            'if [ "$name" = Max.asm ]; then\n'
+            f'    printf "// modified\\n" >> {target}\nfi\n'
+        ).encode("ascii")
+    )
+    work_dir = root.parent / "results"
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 1
+    assert "6/7 comparisons passed" in result.stdout
+    assert "2/3 equivalences passed" in result.stdout
+    assert "[FAIL] Max.asm: source bytes changed during verification\n" in result.stderr
+    assert "[SKIP] Max.hack == MaxL.hack" in result.stderr
+    assert "[PASS] Max.asm:" not in result.stdout
+    assert "[PASS] Max.hack == MaxL.hack" not in result.stdout
+    assert result.stderr.count("[FAIL]") == 1
+    assert result.stderr.count("[SKIP]") == 1
+    original, expected = _OFFICIAL_CASES["max/Max.asm"]
+    for directory in ("ours", "reference"):
+        source = work_dir / directory / "Max.asm"
+        suffix = b"// modified\n" if directory == modified_copy else b""
+        assert source.read_bytes() == original + suffix
+        assert source.with_suffix(".hack").read_bytes() == expected
+    _assert_official_inputs_unchanged(root / "projects" / "6")
+
+
+def test_official_verification_without_bash(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+) -> None:
+    root = official_fixture
+    empty_path = root.parent / "empty path"
+    empty_path.mkdir()
+    execution_env["PATH"] = str(empty_path)
+    work_dir = root.parent / "results"
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "error: bash is not available on PATH\n"
+    assert not work_dir.exists()
+    assert not list(empty_path.iterdir())
+    _assert_official_inputs_unchanged(root / "projects" / "6")
+
+
+def test_official_verification_rejects_work_dir_inside_custom_programs(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+) -> None:
+    root = official_fixture
+    programs = root.parent / "custom programs"
+    (root / "projects" / "6").rename(programs)
+    work_dir = programs / "results"
+
+    result = _run_verification(
+        root, work_dir, execution_env, "--programs-dir", str(programs)
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == (
+        "error: work directory must be outside the official installation and programs\n"
+    )
+    assert not work_dir.exists()
+    _assert_official_inputs_unchanged(programs)
