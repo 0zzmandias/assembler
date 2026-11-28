@@ -47,6 +47,8 @@ _EQUIVALENT_PAIRS = (
     ("Pong.hack", "PongL.hack"),
 )
 _VERIFY_SCRIPT = _PROJECT_ROOT / "scripts" / "verify_official.py"
+_UNSAFE_TEXT = "ação\n\x1b[31m\t\u202e\u2028\u2029fim"
+_ESCAPED_TEXT = r"ação\n\x1b[31m\t\u202e\u2028\u2029fim"
 
 
 @pytest.fixture
@@ -583,6 +585,7 @@ def test_official_verification_timeout(
 
     captured = capsys.readouterr()
     assert runner.call_count == 7
+    assert all(call.kwargs["timeout"] == 120 for call in runner.call_args_list)
     assert "0/7 comparisons passed" in captured.out
     assert "0/3 equivalences passed" in captured.out
     assert "[PASS]" not in captured.out
@@ -595,15 +598,20 @@ def test_official_verification_timeout(
     _assert_official_inputs_unchanged(root / "projects" / "6")
 
 
-@pytest.mark.parametrize("modified_copy", ["ours", "reference"])
+@pytest.mark.parametrize("modified_source", ["ours", "reference", "original"])
 def test_official_verification_detects_source_changes(
     official_fixture: Path,
     execution_env: dict[str, str],
-    modified_copy: str,
+    modified_source: str,
 ) -> None:
     root = official_fixture
     tool = root / "tools" / "Assembler.sh"
-    target = '"${1%/*}/../ours/$name"' if modified_copy == "ours" else '"$1"'
+    targets = {
+        "ours": '"${1%/*}/../ours/$name"',
+        "reference": '"$1"',
+        "original": '"${0%/*}/../projects/6/max/Max.asm"',
+    }
+    target = targets[modified_source]
     tool.write_bytes(
         tool.read_bytes()
         + (
@@ -627,10 +635,15 @@ def test_official_verification_detects_source_changes(
     original, expected = _OFFICIAL_CASES["max/Max.asm"]
     for directory in ("ours", "reference"):
         source = work_dir / directory / "Max.asm"
-        suffix = b"// modified\n" if directory == modified_copy else b""
+        suffix = b"// modified\n" if directory == modified_source else b""
         assert source.read_bytes() == original + suffix
         assert source.with_suffix(".hack").read_bytes() == expected
-    _assert_official_inputs_unchanged(root / "projects" / "6")
+    for relative, (source_bytes, _) in _OFFICIAL_CASES.items():
+        source = root / "projects" / "6" / relative
+        if relative == "max/Max.asm" and modified_source == "original":
+            source_bytes += b"// modified\n"
+        assert source.read_bytes() == source_bytes
+        assert source.with_suffix(".hack").read_bytes() == _OLD_OUTPUT
 
 
 def test_official_verification_without_bash(
@@ -673,3 +686,96 @@ def test_official_verification_rejects_work_dir_inside_custom_programs(
     )
     assert not work_dir.exists()
     _assert_official_inputs_unchanged(programs)
+
+
+def test_official_verification_escapes_invalid_path(
+    tmp_path: Path,
+    execution_env: dict[str, str],
+) -> None:
+    root = tmp_path / _UNSAFE_TEXT
+    work_dir = tmp_path / "results"
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    escaped_tool = tmp_path / _ESCAPED_TEXT / "tools" / "Assembler.sh"
+    assert result.stderr == f"error: missing official assembler: {escaped_tool}\n"
+    assert not list(tmp_path.iterdir())
+
+
+def test_official_verification_escapes_usage_error(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+) -> None:
+    root = official_fixture
+    work_dir = root.parent / "results"
+
+    result = _run_verification(root, work_dir, execution_env, f"--{_UNSAFE_TEXT}")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.startswith("usage: verify_official.py")
+    assert result.stderr.splitlines()[-1] == (
+        f"verify_official.py: error: unrecognized arguments: --{_ESCAPED_TEXT}"
+    )
+    assert not work_dir.exists()
+    _assert_official_inputs_unchanged(root / "projects" / "6")
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_official_verification_escapes_reference_diagnostics(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+    stream: str,
+) -> None:
+    root = official_fixture
+    tool = root / "tools" / "Assembler.sh"
+    redirect = " >&2" if stream == "stderr" else ""
+    tool.write_text(
+        f"printf '%s\\n' '{_UNSAFE_TEXT}'{redirect}\nexit 7\n",
+        encoding="utf-8",
+    )
+    work_dir = root.parent / "results"
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 1
+    assert "0/7 comparisons passed" in result.stdout
+    assert "0/3 equivalences passed" in result.stdout
+    assert "[PASS]" not in result.stdout
+    failures = [
+        f"[FAIL] {Path(relative).name}: official assembler exited with 7: "
+        f"{_ESCAPED_TEXT}\n"
+        for relative in _OFFICIAL_CASES
+    ]
+    skips = [
+        f"[SKIP] {first} == {second}: reference comparison not passed\n"
+        for first, second in _EQUIVALENT_PAIRS
+    ]
+    assert result.stderr == "".join(failures + skips)
+    _assert_official_inputs_unchanged(root / "projects" / "6")
+
+
+def test_official_verification_escapes_results_path(
+    official_fixture: Path,
+    execution_env: dict[str, str],
+) -> None:
+    root = official_fixture
+    work_dir = root.parent / _UNSAFE_TEXT
+
+    result = _run_verification(root, work_dir, execution_env)
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert "7/7 comparisons passed" in result.stdout
+    assert "3/3 equivalences passed" in result.stdout
+    assert result.stdout.count("[PASS]") == 10
+    assert result.stdout.splitlines()[-1] == f"Results: {root.parent / _ESCAPED_TEXT}"
+    assert work_dir.is_dir()
+    for relative, (original, expected) in _OFFICIAL_CASES.items():
+        for directory in ("ours", "reference"):
+            source = work_dir / directory / Path(relative).name
+            assert source.read_bytes() == original
+            assert source.with_suffix(".hack").read_bytes() == expected
+    _assert_official_inputs_unchanged(root / "projects" / "6")

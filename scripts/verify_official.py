@@ -6,6 +6,8 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NoReturn
+from unicodedata import category
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _PROGRAMS = (
@@ -26,6 +28,23 @@ _EQUIVALENT_PAIRS = (
 
 class VerificationError(Exception):
     """Report an expected failure of official verification."""
+
+
+def _escape_diagnostic(text: str) -> str:
+    """Render control, format, surrogate and line-separator characters visibly."""
+    return "".join(
+        ascii(character)[1:-1]
+        if category(character) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        else character
+        for character in text
+    )
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """Escape external text in command-line usage errors."""
+
+    def error(self, message: str) -> NoReturn:
+        super().error(_escape_diagnostic(message))
 
 
 def _run(command: list[str], cwd: Path, name: str) -> None:
@@ -111,7 +130,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         Zero if all comparisons pass, or one if verification fails.
     """
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = _ArgumentParser(
+        prog="verify_official.py", description=__doc__, allow_abbrev=False
+    )
     parser.add_argument("--nand2tetris-root", type=Path, required=True)
     parser.add_argument("--programs-dir", type=Path)
     parser.add_argument(
@@ -142,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         work_dir.mkdir()
     except (OSError, RuntimeError, VerificationError) as error:
-        print(f"error: {error}", file=sys.stderr)
+        print(f"error: {_escape_diagnostic(str(error))}", file=sys.stderr)
         return 1
 
     verified: set[Path] = set()
@@ -150,7 +171,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             size = _compare_program(programs / relative, tool, work_dir)
         except (OSError, VerificationError) as error:
-            print(f"[FAIL] {relative.name}: {error}", file=sys.stderr)
+            print(
+                f"[FAIL] {relative.name}: {_escape_diagnostic(str(error))}",
+                file=sys.stderr,
+            )
         else:
             print(f"[PASS] {relative.name}: {size} bytes identical")
             verified.add(relative)
@@ -167,14 +191,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             size = _compare_equivalent(first, second, work_dir)
         except (OSError, VerificationError) as error:
-            print(f"[FAIL] {pair}: {error}", file=sys.stderr)
+            print(f"[FAIL] {pair}: {_escape_diagnostic(str(error))}", file=sys.stderr)
         else:
             print(f"[PASS] {pair}: {size} bytes identical")
             equivalent += 1
 
     print(f"{len(verified)}/{len(_PROGRAMS)} comparisons passed")
     print(f"{equivalent}/{len(_EQUIVALENT_PAIRS)} equivalences passed")
-    print(f"Results: {work_dir}")
+    print(f"Results: {_escape_diagnostic(str(work_dir))}")
     if len(verified) == len(_PROGRAMS) and equivalent == len(_EQUIVALENT_PAIRS):
         return 0
     return 1
