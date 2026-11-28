@@ -1,4 +1,4 @@
-"""Integration tests for complete symbol-free assembly through the Python API."""
+"""Integration tests for complete two-pass assembly through the Python API."""
 
 import os
 from pathlib import Path
@@ -11,6 +11,8 @@ from hack_assembler.errors import (
     AssemblerSyntaxError,
     AssemblyError,
     FileAccessError,
+    SymbolConflictError,
+    SymbolResolutionError,
 )
 from hack_assembler.main.assembly import assemble
 
@@ -84,7 +86,10 @@ def test_mixed_program_with_aliases_and_numeric_limits(
     assert set(directory.iterdir()) == {source, source.with_suffix(".hack")}
 
 
-@pytest.mark.parametrize("original", [b"", b"\n // comment\r\n\t\n", b"\xef\xbb\xbf"])
+@pytest.mark.parametrize(
+    "original",
+    [b"", b"\n // comment\r\n\t\n", b"\xef\xbb\xbf", b"(START)\n(END)\n"],
+)
 @pytest.mark.parametrize("existing_output", [False, True])
 def test_empty_program(
     tmp_path: Path,
@@ -111,6 +116,20 @@ def test_rom_capacity_is_accepted(tmp_path: Path) -> None:
     output = assemble(source)
 
     assert output.read_bytes() == b"0000000000000000\n1110110000010000\n" * 16384
+    assert source.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {source, output}
+
+
+def test_rom_capacity_with_labels_is_accepted(tmp_path: Path) -> None:
+    source = tmp_path / "Full.asm"
+    original = b"(START)\n" + b"@0\n" * 32767 + b"(LAST)\n@LAST\n"
+    source.write_bytes(original)
+
+    output = assemble(source)
+
+    assert output.read_bytes() == (
+        b"0000000000000000\n" * 32767 + b"0111111111111111\n"
+    )
     assert source.read_bytes() == original
     assert set(tmp_path.iterdir()) == {source, output}
 
@@ -148,8 +167,8 @@ def test_rom_overflow_preserves_files(
     [
         ("@32768", AssemblerSyntaxError, "outside the valid range"),
         ("D=M+2", AssemblerSyntaxError, "invalid computation"),
-        ("@counter", AssemblyError, "symbolic references"),
-        ("(LOOP)", AssemblyError, "label declarations"),
+        ("(SCREEN)", SymbolConflictError, "already defined"),
+        ("(R0)", SymbolConflictError, "already defined"),
     ],
 )
 @pytest.mark.parametrize("existing_output", [False, True])
@@ -182,9 +201,9 @@ def test_invalid_program_preserves_files(
         assert set(tmp_path.iterdir()) == {source}
 
 
-def test_eager_syntax_analysis_precedes_stage_restrictions(tmp_path: Path) -> None:
+def test_eager_syntax_analysis_precedes_label_registration(tmp_path: Path) -> None:
     source = tmp_path / "Invalid.asm"
-    source.write_text("@counter\nD=M+2\n", encoding="utf-8")
+    source.write_text("(SCREEN)\nD=M+2\n", encoding="utf-8")
 
     with pytest.raises(AssemblerSyntaxError, match="invalid computation") as caught:
         assemble(source)
@@ -285,4 +304,208 @@ def test_repeated_and_independent_assemblies(tmp_path: Path) -> None:
     assert second_output.read_bytes() == b"0111111111111111\n"
     assert first.read_text(encoding="ascii") == _ADD_SOURCE
     assert second.read_text(encoding="ascii") == "@32767\n"
+    assert set(tmp_path.iterdir()) == {first, second, first_output, second_output}
+
+
+@pytest.mark.parametrize("existing_output", [False, True])
+def test_label_beyond_rom_preserves_files(
+    tmp_path: Path, existing_output: bool
+) -> None:
+    source = tmp_path / "Full.asm"
+    output = source.with_suffix(".hack")
+    original = b"@0\n" * 32768 + b"  (END) // beyond ROM\n"
+    source.write_bytes(original)
+    if existing_output:
+        output.write_bytes(_OLD_OUTPUT)
+
+    with pytest.raises(SymbolResolutionError, match="address 32768") as caught:
+        assemble(source)
+
+    assert caught.value.path == source
+    assert caught.value.line_number == 32769
+    assert caught.value.source_text == "  (END) // beyond ROM"
+    assert isinstance(caught.value.__cause__, SymbolResolutionError)
+    assert source.read_bytes() == original
+    if existing_output:
+        assert output.read_bytes() == _OLD_OUTPUT
+        assert set(tmp_path.iterdir()) == {source, output}
+    else:
+        assert set(tmp_path.iterdir()) == {source}
+
+
+def test_labels_and_forward_references(tmp_path: Path) -> None:
+    source = tmp_path / "Labels.asm"
+    original = (
+        b"(START)\n@START\n// ignored\n\n"
+        b"@END\n(LOOP)\n(ALIAS)\n@LOOP\n@ALIAS\n"
+        b"(UNUSED)\n@variable\n(END)\n"
+    )
+    source.write_bytes(original)
+
+    output = assemble(source)
+
+    assert output.read_bytes() == (
+        b"0000000000000000\n"
+        b"0000000000000101\n"
+        b"0000000000000010\n"
+        b"0000000000000010\n"
+        b"0000000000010000\n"
+    )
+    assert source.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {source, output}
+
+
+def test_complete_symbolic_program(tmp_path: Path) -> None:
+    source = tmp_path / "Symbols.asm"
+    original = (
+        b"@counter\nM=1\n@END\n0;JMP\n(LOOP)\n"
+        b"@counter\nM=M+1\n(END)\n@LOOP\n0;JMP\n"
+        b"@SCREEN\n@KBD\n@SP\n"
+    )
+    source.write_bytes(original)
+
+    output = assemble(source)
+    expected = (
+        b"0000000000010000\n"
+        b"1110111111001000\n"
+        b"0000000000000110\n"
+        b"1110101010000111\n"
+        b"0000000000010000\n"
+        b"1111110111001000\n"
+        b"0000000000000100\n"
+        b"1110101010000111\n"
+        b"0100000000000000\n"
+        b"0110000000000000\n"
+        b"0000000000000000\n"
+    )
+    assert output.read_bytes() == expected
+    assert assemble(source) == output
+    assert output.read_bytes() == expected
+    assert source.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {source, output}
+
+
+def test_predefined_references_and_variable_order(tmp_path: Path) -> None:
+    source = tmp_path / "Variables.asm"
+    original = (
+        "".join(f"@R{index}\n" for index in range(16))
+        + "@SP\n@LCL\n@ARG\n@THIS\n@THAT\n@SCREEN\n@KBD\n"
+        + "@first\n@16\n@16384\n@24576\n@32767\n@second\n"
+        + "@first\n@First\n@second\n@screen\n"
+    ).encode("ascii")
+    source.write_bytes(original)
+    expected_addresses = (
+        list(range(16))
+        + [0, 1, 2, 3, 4, 16384, 24576]
+        + [16, 16, 16384, 24576, 32767, 17, 16, 18, 17, 19]
+    )
+
+    output = assemble(source)
+
+    expected = "".join(f"{address:016b}\n" for address in expected_addresses)
+    assert output.read_bytes() == expected.encode("ascii")
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("prefix", [b"(LOOP)\n", b"(LOOP)\n@0\n"])
+@pytest.mark.parametrize("existing_output", [False, True])
+def test_duplicate_label_preserves_files(
+    tmp_path: Path, prefix: bytes, existing_output: bool
+) -> None:
+    source = tmp_path / "Duplicate.asm"
+    output = source.with_suffix(".hack")
+    original = prefix + b"  (LOOP) // duplicate\n"
+    source.write_bytes(original)
+    if existing_output:
+        output.write_bytes(_OLD_OUTPUT)
+
+    with pytest.raises(SymbolConflictError, match="already defined") as caught:
+        assemble(source)
+
+    assert caught.value.path == source
+    assert caught.value.line_number == prefix.count(b"\n") + 1
+    assert caught.value.source_text == "  (LOOP) // duplicate"
+    assert source.read_bytes() == original
+    if existing_output:
+        assert output.read_bytes() == _OLD_OUTPUT
+        assert set(tmp_path.iterdir()) == {source, output}
+    else:
+        assert set(tmp_path.iterdir()) == {source}
+
+
+@pytest.mark.parametrize("extra_references", [False, True])
+def test_real_variable_capacity(tmp_path: Path, extra_references: bool) -> None:
+    source = tmp_path / "Capacity.asm"
+    original = b"(START)\n" + "".join(
+        f"@var{index}\n" for index in range(16368)
+    ).encode("ascii")
+    expected = "".join(f"{address:016b}\n" for address in range(16, 16384)).encode(
+        "ascii"
+    )
+    if extra_references:
+        original += b"@var0\n@var16367\n@START\n@SCREEN\n@KBD\n@32767\n"
+        expected += (
+            b"0000000000010000\n0011111111111111\n0000000000000000\n"
+            b"0100000000000000\n0110000000000000\n0111111111111111\n"
+        )
+    source.write_bytes(original)
+
+    output = assemble(source)
+
+    assert output.read_bytes() == expected
+    assert source.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {source, output}
+
+
+@pytest.mark.parametrize("existing_output", [False, True])
+def test_variable_exhaustion_preserves_files(
+    tmp_path: Path, existing_output: bool
+) -> None:
+    source = tmp_path / "Exhaustion.asm"
+    output = source.with_suffix(".hack")
+    original = "".join(f"@var{index}\n" for index in range(16368)).encode("ascii")
+    original += b"  @extra // exhausted\n"
+    source.write_bytes(original)
+    if existing_output:
+        output.write_bytes(_OLD_OUTPUT)
+
+    with pytest.raises(
+        SymbolResolutionError, match="variable address space exhausted"
+    ) as caught:
+        assemble(source)
+
+    assert caught.value.message == (
+        "cannot allocate variable 'extra': variable address space exhausted (16-16383)."
+    )
+    assert caught.value.path == source
+    assert caught.value.line_number == 16369
+    assert caught.value.source_text == "  @extra // exhausted"
+    assert source.read_bytes() == original
+    if existing_output:
+        assert output.read_bytes() == _OLD_OUTPUT
+        assert set(tmp_path.iterdir()) == {source, output}
+    else:
+        assert set(tmp_path.iterdir()) == {source}
+
+
+def test_symbolic_assemblies_are_independent(tmp_path: Path) -> None:
+    first = tmp_path / "First.asm"
+    second = tmp_path / "Second.asm"
+    first_source = b"(LOOP)\n@counter\n@other\n@LOOP\n"
+    second_source = b"@other\n@counter\n@LOOP\n(loop)\n@loop\n"
+    first.write_bytes(first_source)
+    second.write_bytes(second_source)
+    first_expected = b"0000000000010000\n0000000000010001\n0000000000000000\n"
+    second_expected = (
+        b"0000000000010000\n0000000000010001\n0000000000010010\n0000000000000011\n"
+    )
+
+    first_output = assemble(first)
+    second_output = assemble(second)
+
+    assert first_output.read_bytes() == first_expected
+    assert second_output.read_bytes() == second_expected
+    assert assemble(first).read_bytes() == first_expected
+    assert first.read_bytes() == first_source
+    assert second.read_bytes() == second_source
     assert set(tmp_path.iterdir()) == {first, second, first_output, second_output}

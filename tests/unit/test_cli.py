@@ -12,6 +12,8 @@ from hack_assembler.errors import (
     AssemblyError,
     EncodingError,
     FileAccessError,
+    SymbolConflictError,
+    SymbolResolutionError,
 )
 from hack_assembler.main import cli
 from hack_assembler.main.cli import main
@@ -120,8 +122,21 @@ def test_incorrect_usage(
             "Program.asm:3: error: invalid computation.\n      D=M+2 // invalid\n",
         ),
         (
-            AssemblyError("unsupported symbol.", line_number=1, source_text="@x"),
-            "Program.asm:1: error: unsupported symbol.\n    @x\n",
+            AssemblyError("program exceeds ROM capacity.", line_number=1),
+            "Program.asm:1: error: program exceeds ROM capacity.\n",
+        ),
+        (
+            SymbolConflictError(
+                "symbol 'SP' is already defined at address 0.",
+                line_number=3,
+                source_text="(SP)",
+            ),
+            "Program.asm:3: error: symbol 'SP' is already defined at address 0.\n"
+            "    (SP)\n",
+        ),
+        (
+            SymbolResolutionError("variable address space exhausted.", line_number=4),
+            "Program.asm:4: error: variable address space exhausted.\n",
         ),
         (
             EncodingError("invalid encoding.", line_number=2),

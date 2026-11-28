@@ -196,8 +196,8 @@ def test_directory_input(tmp_path: Path, execution_env: dict[str, str]) -> None:
     [
         ("D=M+2", "invalid computation mnemonic 'M+2'."),
         ("@32768", "numeric address is outside the valid range (0-32767)."),
-        ("@counter", "symbolic references are not supported in Stage 1."),
-        ("(LOOP)", "label declarations are not supported in Stage 1."),
+        ("(SCREEN)", "symbol 'SCREEN' is already defined at address 16384."),
+        ("(R0)", "symbol 'R0' is already defined at address 0."),
     ],
 )
 @pytest.mark.parametrize("existing_output", [False, True])
@@ -221,6 +221,58 @@ def test_processing_failure_preserves_files(
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == f"Invalid.asm:3: error: {message}\n    {original_line}\n"
+    assert source.read_bytes() == original
+    if existing_output:
+        assert output.read_bytes() == _OLD_OUTPUT
+        assert set(tmp_path.iterdir()) == {source, output}
+    else:
+        assert set(tmp_path.iterdir()) == {source}
+
+
+@pytest.mark.parametrize("existing_output", [False, True])
+def test_symbolic_execution(
+    tmp_path: Path, execution_env: dict[str, str], existing_output: bool
+) -> None:
+    source = tmp_path / "Symbols.asm"
+    output = source.with_suffix(".hack")
+    original = b"@END\n0;JMP\n@counter\n(END)\n@counter\n@SCREEN\n"
+    source.write_bytes(original)
+    if existing_output:
+        output.write_bytes(_OLD_OUTPUT)
+
+    result = _run([source.name], tmp_path, execution_env)
+
+    assert result.returncode == 0
+    assert result.stdout == result.stderr == ""
+    assert output.read_bytes() == (
+        b"0000000000000011\n1110101010000111\n0000000000010000\n"
+        b"0000000000010000\n0100000000000000\n"
+    )
+    assert source.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {source, output}
+
+
+@pytest.mark.parametrize("existing_output", [False, True])
+def test_variable_exhaustion_diagnostic(
+    tmp_path: Path, execution_env: dict[str, str], existing_output: bool
+) -> None:
+    source = tmp_path / "Exhaustion.asm"
+    output = source.with_suffix(".hack")
+    original = "".join(f"@var{index}\n" for index in range(16368)).encode("ascii")
+    original += b"  @extra // exhausted\n"
+    source.write_bytes(original)
+    if existing_output:
+        output.write_bytes(_OLD_OUTPUT)
+
+    result = _run([source.name], tmp_path, execution_env)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == (
+        "Exhaustion.asm:16369: error: cannot allocate variable 'extra': "
+        "variable address space exhausted (16-16383).\n"
+        "      @extra // exhausted\n"
+    )
     assert source.read_bytes() == original
     if existing_output:
         assert output.read_bytes() == _OLD_OUTPUT

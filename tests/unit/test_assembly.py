@@ -1,4 +1,4 @@
-"""Unit tests for assembly coordination and Stage 1 restrictions."""
+"""Unit tests for two-pass assembly coordination."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -6,10 +6,15 @@ from typing import NoReturn
 
 import pytest
 
-from hack_assembler.errors import AssemblyError, EncodingError, FileAccessError
+from hack_assembler.errors import (
+    EncodingError,
+    FileAccessError,
+    SymbolConflictError,
+)
 from hack_assembler.isa import Comp, Dest, Jump
 from hack_assembler.main import assembly
 from hack_assembler.main.assembly import assemble
+from hack_assembler.parser import Parser
 
 
 @pytest.fixture
@@ -62,42 +67,69 @@ def test_encoding_order_and_single_publication(
 
 
 @pytest.mark.parametrize(
-    ("instruction", "message"),
+    ("prefix", "label", "address"),
     [
-        ("@counter", "symbolic references"),
-        ("@LOOP", "symbolic references"),
-        ("@R0", "symbolic references"),
-        ("@SCREEN", "symbolic references"),
-        ("@KBD", "symbolic references"),
-        ("(LOOP)", "label declarations"),
-        ("(SCREEN)", "label declarations"),
+        ("@2\nD=A\n", "SCREEN", 16384),
+        ("(LOOP)\n", "LOOP", 0),
+        ("(LOOP)\n@2\n", "LOOP", 0),
     ],
 )
-def test_stage_one_restrictions(
+def test_label_conflict_prevents_encoding_and_publication(
     source_file: Path,
     monkeypatch: pytest.MonkeyPatch,
-    instruction: str,
-    message: str,
+    prefix: str,
+    label: str,
+    address: int,
 ) -> None:
-    original_line = f"  {instruction} // unsupported"
-    source_file.write_text(f"// comment\n@2\n{original_line}\n", encoding="utf-8")
+    original_line = f"  ({label}) // duplicate"
+    source_file.write_text(prefix + original_line + "\n", encoding="utf-8")
+
+    def unexpected_encoding(*args: object) -> NoReturn:
+        pytest.fail("first-pass failure must prevent encoding")
 
     def unexpected_publication(path: Path, words: Sequence[str]) -> NoReturn:
-        pytest.fail("assembly must not publish an unsupported program")
+        pytest.fail("first-pass failure must prevent publication")
 
+    monkeypatch.setattr(assembly, "encode_a", unexpected_encoding)
+    monkeypatch.setattr(assembly, "encode_c", unexpected_encoding)
     monkeypatch.setattr(assembly, "write_output", unexpected_publication)
 
-    with pytest.raises(AssemblyError, match=message) as caught:
+    with pytest.raises(SymbolConflictError) as caught:
         assemble(source_file)
 
+    assert caught.value.message == (
+        f"symbol '{label}' is already defined at address {address}."
+    )
+    assert isinstance(caught.value.__cause__, SymbolConflictError)
     assert caught.value.path == source_file
-    assert caught.value.line_number == 3
+    assert caught.value.line_number == prefix.count("\n") + 1
     assert caught.value.source_text == original_line
+
+
+def test_single_parse_and_symbolic_encoding_order(
+    source_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_file.write_text("@END\n@counter\n(END)\n@counter\n", encoding="utf-8")
+    calls: list[Path] = []
+
+    def record_parser(path: Path) -> Parser:
+        calls.append(path)
+        return Parser(path)
+
+    monkeypatch.setattr(assembly, "Parser", record_parser)
+
+    output = assemble(source_file)
+
+    assert calls == [source_file]
+    assert output.read_bytes() == (
+        b"0000000000000010\n0000000000010000\n0000000000010000\n"
+    )
 
 
 @pytest.mark.parametrize(
     ("encoder", "instruction"),
-    [("encode_a", "@2"), ("encode_c", "D=A")],
+    [("encode_a", "@2"), ("encode_a", "@counter"), ("encode_c", "D=A")],
 )
 def test_encoding_failure_preserves_cause_and_context(
     source_file: Path,
