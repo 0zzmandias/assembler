@@ -28,7 +28,7 @@ montador, sem dependências externas de execução.
 
 ### Etapa 1 — Montagem sem símbolos
 
-A versão atual implementa:
+A primeira etapa estabeleceu as funcionalidades fundamentais do montador:
 
 - Tradução de instruções A com endereços numéricos entre 0 e 32767.
 - Tradução de todas as combinações canônicas de instruções C.
@@ -42,25 +42,32 @@ A versão atual implementa:
 - Interface de linha de comando.
 - Comparação automatizada com o montador oficial do Nand2Tetris.
 
-O Parser reconhece referências simbólicas e declarações de rótulos.
-Entretanto, a montagem sem símbolos rejeita essas construções, inclusive
-referências a símbolos predefinidos como `SCREEN`, `KBD` e `R0`.
+Na versão correspondente à tag `etapa1`, o Parser reconhece
+referências simbólicas e declarações de rótulos, mas a montagem
+rejeita essas construções.
 
 ### Etapa 2 — Montagem com símbolos
 
-A segunda etapa compreenderá:
+A versão atual preserva as funcionalidades da primeira etapa e
+implementa adicionalmente:
 
-- Símbolos predefinidos.
+- Inicialização automática dos 23 símbolos predefinidos.
 - Declaração e resolução de rótulos.
-- Referências antecipadas a rótulos.
-- Alocação e reutilização de endereços de variáveis.
-- Tabela de símbolos.
+- Resolução de referências antecipadas a rótulos.
+- Alocação sequencial de variáveis a partir do endereço 16.
+- Reutilização dos endereços de símbolos conhecidos.
+- Tabela de símbolos independente para cada montagem.
 - Montagem em duas passagens.
-
-Essas funcionalidades ainda não estão implementadas na versão atual.
+- Rejeição de rótulos duplicados e redefinições de símbolos predefinidos.
+- Verificação dos limites de alocação automática de variáveis.
+- Comparação dos sete programas oficiais com o montador de referência.
+- Comparação de equivalência entre programas com e sem símbolos.
 
 As duas etapas representam versões sucessivas do mesmo montador, e não
 modos de execução selecionáveis pelo usuário.
+
+A versão atual traduz programas com e sem símbolos utilizando o mesmo
+algoritmo de montagem.
 
 ## 3. Requisitos e configuração
 
@@ -127,7 +134,7 @@ A validação com as ferramentas de referência requer adicionalmente:
 - Arquivos oficiais do Project 06.
 - Java, validado com OpenJDK 21.0.13.1.
 - Bash.
-- Utilitários `diff` e `mktemp`.
+- Utilitários `diff`, `wc` e `mktemp`.
 
 Esses requisitos são exclusivos da validação oficial e não constituem
 dependências de execução do montador.
@@ -206,7 +213,9 @@ options:
 Diretórios, múltiplos arquivos e extensões diferentes de `.asm` não são
 entradas válidas para a montagem.
 
-### 4.3. Exemplo de tradução
+### 4.3. Exemplos de tradução
+
+#### Programa sem símbolos
 
 Considere o seguinte programa `Add.asm`:
 
@@ -241,6 +250,63 @@ O arquivo `Add.hack` conterá:
 A execução dessas seis instruções no CPU Emulator produz o valor 5
 na posição RAM[0].
 
+#### Programa com símbolos
+
+Considere o programa `Symbols.asm`:
+
+```asm
+@counter
+M=1
+@END
+0;JMP
+(LOOP)
+@counter
+M=M+1
+(END)
+@LOOP
+0;JMP
+```
+
+Na primeira passagem, são registrados os seguintes rótulos:
+
+| Rótulo | Endereço ROM |
+|---|---:|
+| `LOOP` | 4 |
+| `END` | 6 |
+
+Na segunda passagem, a primeira referência a `counter` resulta
+na alocação do endereço RAM[16]. A referência seguinte reutiliza
+esse endereço.
+
+As referências a `END` e `LOOP` são resolvidas utilizando os
+registros efetuados na primeira passagem.
+
+Após executar:
+
+```bash
+./assembler Symbols.asm
+```
+
+O arquivo `Symbols.hack` conterá:
+
+```text
+0000000000010000
+1110111111001000
+0000000000000110
+1110101010000111
+0000000000010000
+1111110111001000
+0000000000000100
+1110101010000111
+```
+
+As dez instruções estruturadas, incluindo duas declarações de
+rótulos, resultam em oito palavras binárias.
+
+O exemplo demonstra a resolução de referências antecipadas, a
+alocação de variáveis e a ausência de código binário associado
+às declarações de rótulos.
+
 ### 4.4. Formato de entrada e saída
 
 | Característica | Comportamento |
@@ -253,7 +319,8 @@ na posição RAM[0].
 | Codificação de saída | ASCII |
 | Terminadores de saída | LF |
 | Largura de cada instrução binária | 16 bits |
-| Programa vazio | Arquivo de saída vazio |
+| Declarações de rótulos | Não produzem palavras binárias |
+| Programa sem instruções executáveis | Arquivo de saída vazio, se válido |
 | Saída preexistente | Substituída após montagem bem-sucedida |
 | Falha de processamento | Não publica uma saída parcial |
 
@@ -281,6 +348,13 @@ Program.asm:3: error: invalid computation mnemonic 'M+2'.
     D=M+2
 ```
 
+Exemplo de conflito de símbolos:
+
+```text
+Program.asm:3: error: symbol 'SCREEN' is already defined at address 16384.
+    (SCREEN)
+```
+
 Quando disponíveis, os diagnósticos incluem o caminho do arquivo,
 o número da linha física e seu conteúdo original.
 
@@ -305,10 +379,13 @@ assembler/
 │   │   ├── assembly.py
 │   │   ├── cli.py
 │   │   └── files.py
-│   └── parser/
+│   ├── parser/
+│   │   ├── __init__.py
+│   │   ├── instructions.py
+│   │   └── parser.py
+│   └── symbol_table/
 │       ├── __init__.py
-│       ├── instructions.py
-│       └── parser.py
+│       └── symbol_table.py
 ├── scripts/
 │   └── verify_official.py
 ├── tests/
@@ -323,7 +400,8 @@ assembler/
 │       ├── test_files.py
 │       ├── test_instructions.py
 │       ├── test_isa.py
-│       └── test_parser.py
+│       ├── test_parser.py
+│       └── test_symbol_table.py
 ├── .gitignore
 ├── assembler
 ├── README.md
@@ -343,17 +421,24 @@ integração contínua permanecem separados da implementação do montador.
 |---|---|
 | `assembler` | Ponto de entrada executável |
 | `main/cli.py` | Argumentos, códigos de saída e diagnósticos |
-| `main/assembly.py` | Coordenação da montagem |
+| `main/assembly.py` | Coordenação das duas passagens e alocação de variáveis |
 | `parser/parser.py` | Leitura e análise sintática |
 | `parser/instructions.py` | Representação estruturada das instruções |
 | `code/encoder.py` | Codificação binária das instruções A e C |
+| `symbol_table/symbol_table.py` | Registro e consulta de símbolos |
 | `main/files.py` | Publicação atômica do código de máquina |
 | `isa.py` | Definições compartilhadas da arquitetura Hack |
 | `errors.py` | Hierarquia de exceções do montador |
 
-O Parser e o Code são independentes entre si. Ambos utilizam as
-definições compartilhadas da arquitetura, enquanto a coordenação de
-suas operações é responsabilidade do módulo de montagem.
+O Parser, o Code e a SymbolTable possuem responsabilidades distintas.
+
+O Parser não resolve endereços. A SymbolTable não interpreta
+instruções, conta posições ROM ou aloca variáveis. O Code recebe
+endereços numéricos e campos canônicos, sem conhecer os símbolos
+utilizados no arquivo-fonte.
+
+A coordenação desses componentes é responsabilidade do módulo
+de montagem.
 
 ### 5.3. Fluxo de processamento
 
@@ -363,26 +448,41 @@ flowchart TD
     B --> C["Assembly"]
     C --> D["Parser"]
     D --> E["Instruções estruturadas"]
-    E --> F["Restrições da etapa e capacidade ROM"]
-    F --> G["Code"]
-    G --> H["Código binário em memória"]
-    H --> I["Files"]
-    I --> J["Arquivo .hack"]
+    C --> S["SymbolTable: símbolos predefinidos"]
+    E --> F["Primeira passagem"]
+    F --> G["Segunda passagem"]
+    F -->|"Registro de rótulos"| S
+    S <-->|"Consulta e registro de variáveis"| G
+    G --> H["Code"]
+    H --> I["Código binário em memória"]
+    I --> J["Files"]
+    J --> K["Arquivo .hack"]
 
-    D -. "Erro sintático" .-> K["Diagnóstico"]
-    F -. "Erro de montagem" .-> K
-    G -. "Erro de codificação" .-> K
-    I -. "Erro de publicação" .-> K
+    D -. "Erro sintático ou de leitura" .-> L["Diagnóstico"]
+    F -. "Erro de montagem" .-> L
+    G -. "Erro de resolução" .-> L
+    H -. "Erro de codificação" .-> L
+    J -. "Erro de publicação" .-> L
 ```
 
-A análise sintática é concluída antes da montagem. A geração integral
-do código binário precede a publicação do arquivo de saída.
+A análise sintática é concluída antes da montagem.
+
+A primeira passagem registra todos os rótulos e verifica a capacidade
+da ROM. A segunda passagem resolve os operandos simbólicos e produz
+as palavras binárias.
+
+A geração integral do código binário precede a publicação do arquivo
+de saída.
 
 ### 5.4. Contratos dos componentes
 
 | Interface | Entrada | Retorno |
 |---|---|---|
 | `Parser(path)` | Caminho do arquivo-fonte | Parser iterável |
+| `SymbolTable()` | Nenhuma | Tabela com os símbolos predefinidos |
+| `SymbolTable.add_entry(symbol, address)` | Nome e endereço | `None` |
+| `SymbolTable.contains(symbol)` | Nome | Valor booleano |
+| `SymbolTable.get_address(symbol)` | Nome registrado | Endereço inteiro |
 | `encode_a(address)` | Endereço numérico | Palavra binária |
 | `encode_c(dest, comp, jump)` | Campos canônicos | Palavra binária |
 | `assemble(source_path)` | Caminho do arquivo-fonte | Caminho do arquivo publicado |
@@ -392,6 +492,9 @@ do código binário precede a publicação do arquivo de saída.
 As funções de codificação são independentes de operações de entrada e
 saída. A função de montagem também pode ser utilizada diretamente pela
 API Python, sem passar pela interface de linha de comando.
+
+As operações de registro e consulta da SymbolTable são independentes
+da estratégia de alocação de variáveis.
 
 ## 6. Decisões técnicas
 
@@ -462,8 +565,8 @@ resultantes são armazenadas em uma tupla.
 
 Cada iteração é independente e não modifica a coleção original.
 Essa característica elimina a necessidade de reinicializar um cursor
-interno e permite reutilizar a mesma sequência de instruções em
-múltiplas passagens.
+interno e permite reutilizar a mesma sequência de instruções nas duas
+passagens, sem reler ou analisar novamente o arquivo-fonte.
 
 ### 6.4. Normalização sintática
 
@@ -480,13 +583,13 @@ números, símbolos ou mnemônicos.
 | `D = M + 1` | Aceita |
 | `0 ; JMP` | Aceita |
 | `0 ; J M P` | Rejeitada |
-| `@LOOP` | Aceita pelo Parser |
+| `@LOOP` | Aceita |
 | `@LO OP` | Rejeitada |
-| `( LOOP )` | Aceita pelo Parser |
+| `( LOOP )` | Aceita |
 | `(LO OP)` | Rejeitada |
 
-As referências simbólicas e os rótulos sintaticamente válidos ainda
-são rejeitados durante a montagem da Etapa 1.
+A validação lexical de símbolos e rótulos é realizada pelo Parser,
+enquanto a resolução de seus endereços pertence à montagem.
 
 A validação utiliza expressões regulares com correspondência integral,
 verificações explícitas de delimitadores e enumerações de mnemônicos.
@@ -498,8 +601,8 @@ expressão, sem eliminar espaços internos de unidades léxicas.
 
 ### 6.5. Definições compartilhadas e codificação
 
-O módulo `isa.py` concentra os limites arquiteturais e as enumerações
-de destino, computação e salto.
+O módulo `isa.py` concentra os limites arquiteturais, os símbolos
+predefinidos e as enumerações de destino, computação e salto.
 
 O Code utiliza tabelas de codificação indexadas pelos valores dessas
 enumerações, sem depender da representação textual original.
@@ -536,16 +639,38 @@ correspondentes.
 
 ### 6.6. Limites arquiteturais
 
-O maior endereço representável em uma instrução A é 32767.
+| Elemento | Intervalo ou quantidade |
+|---|---|
+| Valor representável em uma instrução A | 0–32767 |
+| Endereço de rótulo | 0–32767 |
+| Capacidade da ROM | 32768 instruções |
+| Endereços RAM reservados iniciais | 0–15 |
+| Primeiro endereço de variável | 16 |
+| Último endereço de variável | 16383 |
+| Capacidade de alocação automática | 16368 variáveis |
+| Memória de vídeo | 16384–24575 |
+| Teclado | 24576 |
+| Largura da instrução binária | 16 bits |
 
-A ROM Hack possui 32768 posições, indexadas de 0 a 32767.
+O montador verifica separadamente o intervalo numérico das instruções
+A, os endereços dos rótulos, a quantidade total de instruções
+executáveis e a disponibilidade de endereços para novas variáveis.
 
-Consequentemente, o montador verifica separadamente:
+Comentários, linhas vazias e declarações de rótulos não ocupam
+posições na ROM.
 
-- O intervalo numérico de cada instrução A.
-- A quantidade total de instruções executáveis do programa.
+São aceitas até 32768 instruções executáveis. Uma declaração
+de rótulo posterior à ocupação integral da ROM seria associada ao
+endereço 32768 e, portanto, é rejeitada.
 
-Comentários e linhas vazias não ocupam posições na ROM.
+A alocação de variáveis começa em 16, conforme a especificação do
+Project 06. O limite superior de 16383 constitui uma política de
+robustez desta implementação, evitando que a alocação automática
+alcance a memória de vídeo ou o endereço do teclado.
+
+Essa restrição aplica-se somente à criação automática de variáveis.
+Operandos numéricos representáveis, símbolos predefinidos e endereços
+ROM de rótulos continuam sujeitos aos seus próprios limites.
 
 ### 6.7. Tratamento de erros
 
@@ -556,6 +681,8 @@ AssemblerError
 ├── AssemblerSyntaxError
 ├── EncodingError
 ├── AssemblyError
+│   ├── SymbolConflictError
+│   └── SymbolResolutionError
 └── FileAccessError
 ```
 
@@ -564,11 +691,19 @@ Cada componente comunica erros relacionados à sua responsabilidade.
 O montador utiliza uma estratégia fail-fast: a ocorrência de uma falha
 interrompe o processamento antes da publicação da saída.
 
+A ordem de processamento é determinada pelas fases do montador,
+e não exclusivamente pela posição das instruções no arquivo.
+
 Como a análise sintática é antecipada, um erro sintático em uma linha
-posterior pode ser identificado antes de uma restrição de montagem
+posterior pode ser identificado antes de um conflito de símbolos
 presente em uma linha anterior.
 
-Exceções subjacentes são preservadas por encadeamento quando pertinente.
+Analogamente, um conflito detectado na primeira passagem pode
+impedir a execução da segunda passagem.
+
+As exceções de resolução e codificação recebem o contexto da
+instrução que originou a falha, preservando sua categoria e sua
+causa original por encadeamento quando pertinente.
 
 A CLI não intercepta indiscriminadamente exceções inesperadas de
 programação.
@@ -589,6 +724,9 @@ Essa estratégia evita expor um arquivo de saída parcialmente escrito e
 preserva o arquivo anterior quando a montagem ou a publicação falha
 antes da substituição.
 
+Falhas de resolução de símbolos em qualquer passagem impedem o
+início da publicação.
+
 A implementação verifica também se origem e destino correspondem ao
 mesmo arquivo, incluindo aliases por links simbólicos ou físicos.
 
@@ -605,19 +743,164 @@ do sistema de arquivos.
 A normalização de uma expressão de computação com comprimento `m`
 possui complexidade temporal `O(m)` e utiliza espaço adicional `O(m)`.
 
-Após a análise sintática, a montagem sem símbolos percorre as
-instruções uma única vez.
+Após a análise sintática, o montador percorre duas vezes a mesma
+coleção de instruções estruturadas.
 
-Para `n` instruções válidas já analisadas, a etapa de tradução apresenta
-complexidade temporal `O(n)` e utiliza espaço adicional `O(n)` para
-armazenar as palavras binárias.
+Considerando `n` instruções estruturadas, incluindo rótulos, cada
+passagem realiza um percurso linear. As consultas e inserções no
+dicionário de símbolos possuem custo esperado constante por operação,
+abstraindo o custo de processamento dos nomes, e inserções possuem
+custo amortizado constante em condições usuais.
 
-O Parser preserva as instruções estruturadas em memória. A estratégia
-de publicação também mantém o conteúdo completo antes da escrita.
+Considerando `L` caracteres de entrada e `s` símbolos registrados,
+a organização do algoritmo apresenta tempo esperado `O(L + n)` e
+espaço adicional `O(L + n + s)`, sob as condições usuais de acesso
+ao dicionário e processamento linear do texto.
+
+Essas estimativas não representam garantias de pior caso para
+operações de dicionário.
+
+O Parser preserva as instruções estruturadas em memória. A tabela
+mantém os símbolos registrados, e a estratégia de publicação mantém
+o conteúdo binário completo antes da escrita.
 
 A implementação não utiliza estado global mutável para coordenar
 montagens. Chamadas sucessivas são independentes e produzem resultados
 determinísticos para a mesma entrada válida.
+
+### 6.10. Tabela de símbolos
+
+A classe `SymbolTable` utiliza um dicionário privado `dict[str, int]`
+para associar nomes a endereços.
+
+Cada montagem possui sua própria instância. A inicialização copia
+as associações predefinidas de `isa.py`, cuja coleção é protegida
+contra modificações por meio de `MappingProxyType`.
+
+Os 23 símbolos predefinidos são:
+
+| Símbolo | Endereço | Símbolo | Endereço |
+|---|---:|---|---:|
+| `R0` | 0 | `R8` | 8 |
+| `R1` | 1 | `R9` | 9 |
+| `R2` | 2 | `R10` | 10 |
+| `R3` | 3 | `R11` | 11 |
+| `R4` | 4 | `R12` | 12 |
+| `R5` | 5 | `R13` | 13 |
+| `R6` | 6 | `R14` | 14 |
+| `R7` | 7 | `R15` | 15 |
+| `SP` | 0 | `LCL` | 1 |
+| `ARG` | 2 | `THIS` | 3 |
+| `THAT` | 4 | `SCREEN` | 16384 |
+| `KBD` | 24576 | | |
+
+A tabela é plana e compartilhada pelas duas passagens da mesma
+montagem. Rótulos, variáveis e símbolos predefinidos pertencem ao
+mesmo espaço de nomes.
+
+As operações públicas correspondem às operações apresentadas na
+especificação didática, utilizando a convenção de nomenclatura
+do Python.
+
+| Operação de referência | Implementação |
+|---|---|
+| `addEntry(symbol, address)` | `add_entry(symbol, address)` |
+| `contains(symbol)` | `contains(symbol)` |
+| `getAddress(symbol)` | `get_address(symbol)` |
+
+A tabela permite acrescentar novas entradas, mas não oferece uma
+operação pública para substituir ou remover registros existentes.
+
+A validação lexical dos nomes permanece responsabilidade do Parser.
+A tabela verifica a unicidade dos nomes e a validade dos endereços.
+
+As políticas de resolução são:
+
+| Situação | Comportamento |
+|---|---|
+| Rótulo declarado mais de uma vez | Rejeição |
+| Redefinição de símbolo predefinido | Rejeição |
+| Nomes diferentes associados ao mesmo endereço | Aceitação |
+| Diferença apenas de capitalização | Nomes distintos |
+| Referência a símbolo registrado | Reutilização do endereço |
+| Consulta direta de símbolo inexistente | Erro sem inserção |
+| Registro com endereço inválido | Erro sem alteração da tabela |
+
+A unicidade aplica-se aos nomes, não aos valores associados.
+
+Assim, `SP` e `R0` podem representar o endereço zero. Da mesma
+forma, rótulos consecutivos com nomes diferentes podem representar
+a mesma posição ROM.
+
+### 6.11. Montagem em duas passagens
+
+A função pública `assemble()` coordena a análise sintática, a
+resolução de símbolos, a codificação e a publicação.
+
+Internamente, o algoritmo é organizado em duas funções privadas:
+`_register_labels()` e `_encode_instructions()`.
+
+#### Primeira passagem
+
+O contador ROM é inicializado em zero.
+
+Para cada instrução estruturada:
+
+- Instruções A e C incrementam o contador ROM, após a verificação
+  da capacidade disponível.
+- Declarações de rótulos registram o endereço ROM corrente, sem
+  incrementar o contador.
+- Conflitos de nomes e endereços de rótulos inválidos interrompem
+  a montagem.
+
+Essa passagem não produz palavras binárias nem aloca variáveis.
+
+Ao seu término, todos os rótulos do programa estão registrados,
+incluindo aqueles referenciados antes de sua declaração.
+
+#### Segunda passagem
+
+O contador de alocação automática é inicializado em 16.
+
+| Instrução | Operação |
+|---|---|
+| A com operando numérico | Codificação direta do endereço |
+| A com símbolo registrado | Consulta e codificação do endereço |
+| A com símbolo desconhecido | Alocação, registro e codificação do endereço |
+| C | Codificação dos campos canônicos |
+| L | Nenhuma emissão binária |
+
+Uma nova variável recebe o próximo endereço disponível. Somente
+depois de seu registro o contador de alocação é incrementado.
+
+O limite de 16383 é verificado exclusivamente quando uma nova
+variável precisa ser alocada.
+
+Quando a região de variáveis está esgotada, referências a
+variáveis existentes, rótulos, símbolos predefinidos e operandos
+numéricos continuam sendo processadas normalmente.
+
+Referências numéricas explícitas não reservam endereços na região
+de alocação automática. Também não há reutilização circular dos
+endereços após o esgotamento.
+
+#### Gerenciamento do estado
+
+| Estado | Ciclo de vida |
+|---|---|
+| Instruções estruturadas | Uma análise sintática |
+| Tabela de símbolos | Uma montagem |
+| Contador ROM | Primeira passagem |
+| Contador de variáveis | Segunda passagem |
+| Palavras binárias | Uma montagem |
+
+A tabela e os contadores são estados locais do algoritmo.
+
+A segunda passagem utiliza a mesma coleção de instruções e a
+mesma tabela preenchida pela primeira passagem.
+
+Não são necessários arquivos intermediários, uma segunda leitura
+do arquivo-fonte ou alterações nos objetos de instrução.
 
 ## 7. Testes e qualidade
 
@@ -635,6 +918,30 @@ independentemente das tabelas utilizadas pelo Code.
 
 A suíte utiliza parametrização, diretórios temporários isolados e
 simulação controlada de falhas de operações de arquivo.
+
+A resolução de símbolos é verificada mediante testes unitários da
+SymbolTable e testes de integração da montagem completa.
+
+Entre os cenários verificados estão:
+
+- Inicialização e proteção dos 23 símbolos predefinidos.
+- Independência entre instâncias da tabela.
+- Validade dos endereços registrados.
+- Rótulos iniciais, intermediários, finais e consecutivos.
+- Referências antecipadas a rótulos.
+- Rótulos duplicados e redefinições de símbolos predefinidos.
+- Alocação sequencial e reutilização de variáveis.
+- Distinção entre nomes com capitalizações diferentes.
+- Independência entre montagens sucessivas.
+- Preservação dos arquivos em falhas de ambas as passagens.
+
+Os testes de limites utilizam a capacidade integral da ROM e da
+região de alocação automática, sem reduzir artificialmente os
+limites de produção.
+
+São verificados programas com 32768 instruções executáveis,
+tentativas de exceder a ROM, alocações de 16368 variáveis e
+tentativas de registrar uma variável adicional.
 
 ### 7.2. Codificação exaustiva
 
@@ -700,39 +1007,49 @@ formatação, análise estática e tipagem por não possuir a extensão `.py`.
 
 ### 7.4. Resultados dos testes automatizados
 
-Resultados registrados em 28 de novembro de 2026, no commit
-[`712ad36`](https://github.com/0zzmandias/assembler/commit/712ad36e0c15bd705932395b5c2bd38a35d3ad9a).
+Resultados registrados em 28 de novembro de 2026, correspondentes
+à implementação e às verificações do commit
+[`67b34e8`](https://github.com/0zzmandias/assembler/commit/67b34e8c86b565ecd3e7c54621e3f2f1c15cca12).
 
 Ambiente local: Debian GNU/Linux 13, Python 3.13.5.
 
 | Suíte | Testes aprovados |
 |---|---:|
-| `test_isa.py` | 62 |
-| `test_errors.py` | 20 |
+| `test_isa.py` | 66 |
+| `test_errors.py` | 30 |
 | `test_instructions.py` | 31 |
 | `test_parser.py` | 241 |
 | `test_encoder.py` | 1855 |
 | `test_files.py` | 30 |
-| `test_assembly.py` | 12 |
-| `test_cli.py` | 20 |
-| `test_assembler.py` | 34 |
-| `test_cli_execution.py` | 36 |
-| **Total** | **2341** |
+| `test_symbol_table.py` | 95 |
+| `test_assembly.py` | 10 |
+| `test_cli.py` | 22 |
+| `test_assembler.py` | 51 |
+| `test_cli_execution.py` | 45 |
+| **Total** | **2476** |
 
-Os testes de integração incluem 11 casos destinados ao próprio script
+Os testes de integração incluem 16 casos destinados ao próprio script
 de comparação oficial, utilizando uma referência simulada e resultados
 binários conhecidos.
 
 Esses casos verificam o funcionamento do script independentemente da
 disponibilidade do Java e do montador oficial.
 
+As verificações abrangem comparações bem-sucedidas, entradas
+inexistentes, diretórios inadequados, falhas do montador, falhas da
+referência, saídas ausentes ou vazias e divergências entre binários.
+
+Também são verificadas divergências entre programas equivalentes
+mesmo quando cada programa individualmente coincide com sua
+respectiva referência.
+
 | Verificação | Resultado |
 |---|---|
 | Dependências | Aprovada |
-| Ruff Formatter | 25 arquivos conformes |
+| Ruff Formatter | 28 arquivos conformes |
 | Ruff Linter | Nenhuma violação |
-| mypy strict | 24 arquivos sem erros |
-| pytest | 2341 testes aprovados |
+| mypy strict | 27 arquivos sem erros |
+| pytest | 2476 testes aprovados |
 | Cobertura global mínima de 95% | Aprovada |
 
 ### 7.5. Cobertura de código
@@ -742,16 +1059,18 @@ disponibilidade do Java e do montador oficial.
 | `hack_assembler/__init__.py` | 0 | 0 | 100% |
 | `code/__init__.py` | 2 | 0 | 100% |
 | `code/encoder.py` | 22 | 10 | 100% |
-| `errors.py` | 12 | 0 | 100% |
-| `isa.py` | 53 | 0 | 100% |
+| `errors.py` | 14 | 0 | 100% |
+| `isa.py` | 56 | 0 | 100% |
 | `main/__init__.py` | 0 | 0 | 100% |
-| `main/assembly.py` | 24 | 10 | 100% |
+| `main/assembly.py` | 49 | 18 | 100% |
 | `main/cli.py` | 27 | 6 | 100% |
 | `main/files.py` | 43 | 6 | 100% |
 | `parser/__init__.py` | 3 | 0 | 100% |
 | `parser/instructions.py` | 21 | 0 | 100% |
 | `parser/parser.py` | 106 | 38 | 100% |
-| **Total** | **313** | **70** | **100%** |
+| `symbol_table/__init__.py` | 2 | 0 | 100% |
+| `symbol_table/symbol_table.py` | 20 | 6 | 100% |
+| **Total** | **365** | **84** | **100%** |
 
 A cobertura é medida sobre o pacote de produção `hack_assembler`,
 incluindo linhas e ramificações.
@@ -782,14 +1101,14 @@ Cada job verifica:
 7. Cobertura global mínima de 95%.
 
 Resultados da execução
-[46158290370](https://github.com/0zzmandias/assembler/actions/runs/46158290370),
-associada ao commit `712ad36`:
+[46164594720](https://github.com/0zzmandias/assembler/actions/runs/46164594720),
+associada ao commit `67b34e8`:
 
 | Python | Testes aprovados | Cobertura | Estado |
 |---|---:|---:|---|
-| 3.11.18 | 2341/2341 | 100% | Aprovado |
-| 3.12.16 | 2341/2341 | 100% | Aprovado |
-| 3.13.18 | 2341/2341 | 100% | Aprovado |
+| 3.11.18 | 2476/2476 | 100% | Aprovado |
+| 3.12.16 | 2476/2476 | 100% | Aprovado |
+| 3.13.18 | 2476/2476 | 100% | Aprovado |
 
 Todas as verificações do workflow foram aprovadas nas três versões.
 
@@ -811,6 +1130,17 @@ comparados byte a byte, sem normalização de espaços, terminadores ou
 qualquer outro conteúdo.
 
 A execução também verifica a preservação dos arquivos-fonte.
+
+Além das sete comparações com o montador oficial, o script compara
+diretamente os binários produzidos para os seguintes pares:
+
+- `Max` e `MaxL`.
+- `Rect` e `RectL`.
+- `Pong` e `PongL`.
+
+Cada comparação de equivalência é realizada somente quando os dois
+programas do par foram aprovados nas comparações individuais com
+o montador de referência.
 
 #### Execução
 
@@ -854,43 +1184,81 @@ um diretório de trabalho inexistente.
 O diretório de trabalho deve permanecer fora da instalação oficial e
 da localização dos programas de referência.
 
-A estrutura produzida é:
+A estrutura produzida após uma execução bem-sucedida é:
 
 ```text
 results/
 ├── ours/
 │   ├── Add.asm
 │   ├── Add.hack
+│   ├── Max.asm
+│   ├── Max.hack
 │   ├── MaxL.asm
 │   ├── MaxL.hack
+│   ├── Rect.asm
+│   ├── Rect.hack
 │   ├── RectL.asm
 │   ├── RectL.hack
+│   ├── Pong.asm
+│   ├── Pong.hack
 │   ├── PongL.asm
 │   └── PongL.hack
 └── reference/
     ├── Add.asm
     ├── Add.hack
+    ├── Max.asm
+    ├── Max.hack
     ├── MaxL.asm
     ├── MaxL.hack
+    ├── Rect.asm
+    ├── Rect.hack
     ├── RectL.asm
     ├── RectL.hack
+    ├── Pong.asm
+    ├── Pong.hack
     ├── PongL.asm
     └── PongL.hack
 ```
 
-O script retorna código zero somente quando todas as comparações
-são aprovadas.
+O script retorna código zero somente quando todas as sete comparações
+individuais e as três equivalências são aprovadas.
+
+O resumo esperado de uma execução bem-sucedida é:
+
+```text
+7/7 comparisons passed
+3/3 equivalences passed
+```
 
 #### Conferência independente
 
 Os resultados também podem ser comparados diretamente com `diff`:
 
 ```bash
-for program in Add MaxL RectL PongL; do
-    diff -s \
-        "$VERIFY_DIR/ours/$program.hack" \
-        "$VERIFY_DIR/reference/$program.hack"
-done
+(
+    set -e
+
+    for program in Add MaxL Max RectL Rect PongL Pong; do
+        diff -s \
+            "$VERIFY_DIR/ours/$program.hack" \
+            "$VERIFY_DIR/reference/$program.hack"
+    done
+)
+```
+
+Para conferir as equivalências entre os programas produzidos pelo
+montador deste projeto:
+
+```bash
+(
+    set -e
+
+    for program in Max Rect Pong; do
+        diff -s \
+            "$VERIFY_DIR/ours/$program.hack" \
+            "$VERIFY_DIR/ours/${program}L.hack"
+    done
+)
 ```
 
 A quantidade de instruções produzidas pode ser conferida com:
@@ -902,26 +1270,40 @@ wc -l "$VERIFY_DIR"/reference/*.hack
 
 #### Resultados
 
-| Programa | Instruções | Bytes | Comparação binária | diff |
-|---|---:|---:|---|---|
-| Add | 6 | 102 | Idênticos | Aprovado |
-| MaxL | 16 | 272 | Idênticos | Aprovado |
-| RectL | 25 | 425 | Idênticos | Aprovado |
-| PongL | 27483 | 467211 | Idênticos | Aprovado |
-| **Total** | **27530** | **468010** | **4/4** | **4/4** |
+| Programa | Instruções | Bytes | Comparação binária |
+|---|---:|---:|---|
+| Add | 6 | 102 | Idênticos |
+| MaxL | 16 | 272 | Idênticos |
+| Max | 16 | 272 | Idênticos |
+| RectL | 25 | 425 | Idênticos |
+| Rect | 25 | 425 | Idênticos |
+| PongL | 27483 | 467211 | Idênticos |
+| Pong | 27483 | 467211 | Idênticos |
+| **Total** | **55054** | **935918** | **7/7** |
 
-As quatro comparações foram aprovadas em 28 de novembro de 2026,
-com OpenJDK 21.0.13.1. A revalidação no commit `712ad36` confirmou
-também a igualdade byte a byte com os quatro binários gerados na
-validação anterior, sem divergências nas oito comparações com `diff`.
+| Par | Bytes por arquivo | Equivalência |
+|---|---:|---|
+| Max / MaxL | 272 | Aprovada |
+| Rect / RectL | 425 | Aprovada |
+| Pong / PongL | 467211 | Aprovada |
+| **Total** | | **3/3** |
 
-A quantidade total de instruções corresponde à soma dos quatro
+As dez comparações foram aprovadas em 28 de novembro de 2026,
+com OpenJDK 21.0.13.1, na validação da implementação posteriormente
+publicada no commit `67b34e8`.
+
+O script retornou código de saída zero.
+
+As contagens de instruções correspondem aos tamanhos dos arquivos,
+considerando 16 caracteres binários e um terminador LF por palavra.
+
+A quantidade total de instruções corresponde à soma de sete
 programas independentes, e não a um único programa carregado na ROM.
 
 ### 7.8. Validação funcional no CPU Emulator
 
-Além da equivalência binária, os arquivos produzidos pelo montador
-foram executados no CPU Emulator oficial.
+Além da equivalência binária, os sete arquivos produzidos pelo
+montador foram executados no CPU Emulator oficial.
 
 Para abrir o emulador:
 
@@ -953,12 +1335,23 @@ O CPU Emulator também permite executar scripts de teste pelo terminal:
 Os scripts utilizados nas sessões de validação funcional são
 artefatos temporários, mantidos fora do repositório.
 
+Os testes da Etapa 1 foram reutilizados na validação do montador
+completo. Para as versões simbólicas, foram adaptados os nomes dos
+arquivos carregados e dos respectivos arquivos de saída e comparação.
+
+Todos os sete scripts foram executados com sucesso e apresentaram:
+
+```text
+End of script - Comparison ended successfully
+```
+
+Os sete arquivos `.out` também foram comparados independentemente
+com seus respectivos arquivos `.cmp`, sem divergências.
+
 #### Add
 
-O programa foi executado pela interface gráfica e, na revalidação,
-por um script de teste com seis ciclos de instrução. A saída do
-CPU Emulator foi idêntica ao arquivo de comparação, incluindo a
-conferência independente com `diff`.
+O programa foi executado utilizando um script de teste com seis
+ciclos de instrução.
 
 | Elemento | Esperado | Obtido |
 |---|---:|---:|
@@ -967,43 +1360,49 @@ conferência independente com `diff`.
 | Registrador D | 5 | 5 |
 | RAM[0] | 5 | 5 |
 
-**Resultado:** aprovado.
-
-#### MaxL
-
-O programa foi executado pelo terminal, utilizando um script com
-três cenários independentes de comparação.
-
-Para cada cenário, o PC foi reinicializado em zero, RAM[0] e RAM[1]
-receberam os valores de entrada e RAM[2] foi inicializada em zero.
-Após a execução, foi verificado o resultado em RAM[2].
-
-| RAM[0] | RAM[1] | RAM[2] esperado | RAM[2] obtido |
-|---:|---:|---:|---:|
-| 7 | 3 | 7 | 7 |
-| 3 | 7 | 7 | 7 |
-| 5 | 5 | 5 | 5 |
-
 A saída do CPU Emulator foi idêntica ao arquivo de comparação,
 incluindo a conferência independente com `diff`.
 
-**Resultado:** aprovado nos três cenários.
+**Resultado:** aprovado.
 
-#### RectL
+#### MaxL e Max
 
-O programa foi executado pelo terminal com RAM[0] igual a 4 e
-as posições de memória de vídeo monitoradas inicializadas em zero.
+Os dois programas foram executados separadamente, utilizando
+scripts com três cenários independentes de comparação.
+
+Para cada cenário, o PC foi reinicializado em zero, RAM[0] e RAM[1]
+receberam os valores de entrada e RAM[2] foi inicializada em zero.
+
+Após a execução, foi verificado o resultado em RAM[2].
+
+| RAM[0] | RAM[1] | RAM[2] esperado | MaxL | Max |
+|---:|---:|---:|---:|---:|
+| 7 | 3 | 7 | 7 | 7 |
+| 3 | 7 | 7 | 7 | 7 |
+| 5 | 5 | 5 | 5 | 5 |
+
+As saídas dos dois programas foram idênticas aos respectivos
+arquivos de comparação, incluindo a conferência independente
+com `diff`.
+
+**Resultado:** ambos aprovados nos três cenários.
+
+#### RectL e Rect
+
+Os dois programas foram executados separadamente com RAM[0] igual
+a 4 e as posições de memória de vídeo monitoradas inicializadas
+em zero.
 
 Após 100 ciclos, foram verificados os endereços correspondentes
 às quatro primeiras linhas do retângulo e à linha seguinte.
 
-| Endereço | Esperado | Obtido |
-|---|---:|---:|
-| RAM[16384] | -1 | -1 |
-| RAM[16416] | -1 | -1 |
-| RAM[16448] | -1 | -1 |
-| RAM[16480] | -1 | -1 |
-| RAM[16512] | 0 | 0 |
+| Endereço | Esperado | RectL | Rect |
+|---|---:|---:|---:|
+| RAM[16384] | -1 | -1 | -1 |
+| RAM[16416] | -1 | -1 | -1 |
+| RAM[16448] | -1 | -1 | -1 |
+| RAM[16480] | -1 | -1 | -1 |
+| RAM[16512] | 0 | 0 | 0 |
 
 Cada palavra com valor -1 representa 16 pixels preenchidos.
 
@@ -1011,22 +1410,25 @@ Os valores observados correspondem às quatro palavras de vídeo
 esperadas para um retângulo de largura 16 e altura 4, bem como
 à preservação da quinta palavra monitorada.
 
-A saída do CPU Emulator foi idêntica ao arquivo de comparação,
-incluindo a conferência independente com `diff`.
+As saídas do CPU Emulator foram idênticas aos respectivos arquivos
+de comparação, incluindo a conferência independente com `diff`.
 
 A verificação gráfica complementar, com RAM[0] igual a 128,
-confirmou a exibição do retângulo na tela Hack.
+confirmou a exibição do retângulo na tela Hack para `RectL` na
+Etapa 1 e para `Rect` na Etapa 2.
 
-**Resultado:** aprovado mediante verificação da memória de vídeo
-e inspeção gráfica.
+**Resultado:** ambos aprovados mediante verificação da memória de
+vídeo e inspeção gráfica nas respectivas etapas.
 
-#### PongL
+#### PongL e Pong
 
-O programa foi submetido a duas verificações complementares.
+Os dois programas foram submetidos a verificações automatizadas
+de estado e verificações gráficas complementares.
 
-Primeiramente, os binários produzidos pelos dois montadores foram
-executados separadamente no CPU Emulator, com amostras de estado
-coletadas em quatro momentos.
+Os arquivos de comparação utilizados na Etapa 2 reproduzem as
+amostras de estado validadas na Etapa 1 por meio de execuções
+separadas dos binários produzidos pelo montador deste projeto
+e pelo montador de referência.
 
 | Ciclos acumulados | PC | A | D | RAM[0] | RAM[1] | RAM[2] |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -1038,44 +1440,48 @@ coletadas em quatro momentos.
 Também foram monitoradas as posições RAM[16384] e RAM[24575],
 que apresentaram valor zero nas quatro amostras.
 
-Os estados amostrados foram idênticos entre a execução do binário
-de referência e a execução do binário produzido pelo montador
-deste projeto.
+Os estados amostrados na execução de `PongL` e `Pong` coincidiram
+integralmente com os respectivos arquivos de comparação.
 
-Em seguida, o programa produzido por este montador foi executado
-pela interface gráfica, em uma nova sessão, com velocidade máxima
-e animação desativada. A captura do teclado físico foi habilitada
-pelo controle situado abaixo da tela simulada.
+Na verificação gráfica, o programa foi executado em uma nova sessão
+do CPU Emulator, com velocidade máxima e animação desativada.
+
+A captura do teclado físico foi habilitada pelo controle situado
+abaixo da tela simulada.
 
 A verificação interativa confirmou a exibição do jogo, a movimentação
-da bola e a resposta da barra às setas do teclado. Na revalidação,
-a saída do script também coincidiu integralmente com as amostras
-de referência, incluindo a conferência independente com `diff`.
+da bola e a resposta da barra às setas do teclado para `PongL` na
+Etapa 1 e para `Pong` na Etapa 2.
 
 A comparação de estados verifica a equivalência das amostras de
 execução, enquanto a verificação interativa confirma o comportamento
 observável do jogo.
 
-**Resultado:** aprovado nas verificações automatizada e interativa.
+**Resultado:** ambos aprovados nas verificações automatizadas e
+interativas das respectivas etapas.
 
 #### Consolidado
 
-| Programa | Equivalência binária | Validação funcional |
+| Programa | Comparação binária | Validação funcional |
 |---|---|---|
 | Add | Aprovada | Aprovada |
 | MaxL | Aprovada | Aprovada |
+| Max | Aprovada | Aprovada |
 | RectL | Aprovada | Aprovada |
+| Rect | Aprovada | Aprovada |
 | PongL | Aprovada | Aprovada |
-| **Total** | **4/4** | **4/4** |
+| Pong | Aprovada | Aprovada |
+| **Total** | **7/7** | **7/7** |
 
 ### 7.9. Limitações da validação
 
 A compatibilidade foi verificada em ambientes Linux. Não foram
 realizadas verificações formais de execução em Windows ou macOS.
 
-Os testes oficiais contemplam os quatro programas sem símbolos
-do Project 06. Os programas com símbolos serão validados após
-a implementação da Etapa 2.
+A equivalência com o montador oficial foi demonstrada para os sete
+programas do Project 06. Isso não implica equivalência para todas
+as entradas inválidas ou situações fora das políticas de robustez
+adotadas nesta implementação.
 
 A cobertura integral dos módulos de produção não elimina a
 necessidade de auditoria técnica, revisão dos contratos e análise
@@ -1089,18 +1495,25 @@ do repositório e integração contínua.
 Os commits são organizados por responsabilidades técnicas, mantendo
 as funcionalidades e suas respectivas verificações agrupadas.
 
-As duas etapas serão identificadas por tags:
+As duas etapas são identificadas por versões sucessivas do montador:
 
 | Tag | Escopo | Estado |
 |---|---|---|
-| `etapa1` | Montador sem símbolos | Implementação validada |
-| `etapa2` | Montador completo com símbolos | Não implementada |
+| [`etapa1`](https://github.com/0zzmandias/assembler/tree/etapa1) | Montador sem símbolos | Publicada |
+| `etapa2` | Montador completo com símbolos | Implementado e testado; publicação prevista após auditoria |
 
-As tags identificarão os commits efetivamente validados de cada
-etapa.
+A tag `etapa1` identifica o commit
+[`dd8f130`](https://github.com/0zzmandias/assembler/commit/dd8f130717336c837323fa966a7ea8201263c922).
 
-Os resultados de testes apresentados nesta documentação correspondem
-às verificações realizadas no commit `712ad36`.
+Os resultados da primeira etapa incluem 2341 testes automatizados,
+100% de cobertura de produção, quatro comparações com o montador
+oficial e quatro verificações funcionais no CPU Emulator.
+
+Os resultados apresentados para o montador completo correspondem
+às verificações da implementação publicada no commit `67b34e8`.
+
+As tags identificam revisões específicas do código, preservando
+as versões validadas de cada etapa.
 
 ## 9. Referências
 
@@ -1118,5 +1531,5 @@ Os resultados de testes apresentados nesta documentação correspondem
 
 ## 🎥 Vídeo de Apresentação
 
-O vídeo de apresentação será disponibilizado após a conclusão e a
-validação das duas etapas do montador.
+O vídeo de apresentação será disponibilizado após o encerramento
+técnico e a validação final do montador.
