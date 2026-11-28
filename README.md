@@ -725,9 +725,10 @@ origem dos diagnósticos, inclusive nos erros de uso da interface.
 Caracteres de controle, marcas de formatação, substitutos Unicode
 (surrogates) e separadores de linha ou parágrafo são convertidos em
 sequências de escape. Por exemplo, ESC é apresentado como `\x1b`.
-Tabulações são preservadas somente no trecho de origem, e os demais
-caracteres Unicode permanecem inalterados. A formatação não modifica
-os atributos das exceções nem o conteúdo do arquivo-fonte.
+Nos campos dos diagnósticos, tabulações são preservadas somente no
+trecho de origem, e os demais caracteres Unicode permanecem
+inalterados. A formatação não modifica os atributos das exceções
+nem o conteúdo do arquivo-fonte.
 
 A CLI não intercepta indiscriminadamente exceções inesperadas de
 programação.
@@ -751,8 +752,20 @@ antes da substituição.
 Falhas de resolução de símbolos em qualquer passagem impedem o
 início da publicação.
 
-Antes de criar o arquivo temporário, a implementação verifica os
-metadados da origem e do destino. A política de publicação é:
+Antes de derivar o caminho de saída, a função `write_output()`
+verifica os metadados da origem com `Path.stat()`. Essa validação
+também é realizada quando a função é utilizada diretamente, sem
+passar pelo Parser ou pela montagem.
+
+A origem deve existir e corresponder a um arquivo regular, diretamente
+ou por meio de um link simbólico válido. Diretórios, FIFOs, sockets,
+links simbólicos sem alvo existente e caminhos inválidos são rejeitados
+com `FileAccessError`.
+
+Somente após a aprovação da origem é derivado o caminho de saída,
+cujo estado também é verificado antes da criação do arquivo temporário.
+
+A política de publicação é:
 
 | Destino | Comportamento |
 |---|---|
@@ -992,6 +1005,13 @@ não regulares, links simbólicos válidos e sem alvo, aliases da origem,
 valores inteiros cuja conversão decimal excede o limite do Python e
 caracteres de controle ou formatação nos diagnósticos da CLI.
 
+Os testes da API de publicação verificam a validação independente
+da origem, incluindo arquivos regulares acessados por links simbólicos,
+diretórios, FIFOs, sockets, caminhos sem nome de arquivo e caminhos
+com caracteres inválidos. Também verificam a preservação de destinos
+preexistentes e a rejeição de origens não regulares antes da criação
+do arquivo temporário.
+
 ### 7.2. Codificação exaustiva
 
 As instruções A são verificadas em todo o intervalo de endereços
@@ -1066,8 +1086,8 @@ formatação, análise estática e tipagem por não possuir a extensão `.py`.
 ### 7.4. Resultados dos testes automatizados
 
 Resultados registrados em 28 de novembro de 2026, correspondentes
-à implementação e às verificações do commit
-[`5c660bc`](https://github.com/0zzmandias/assembler/commit/5c660bce6cba9a6d4448b7fef55a38f72452e18f).
+à validação final da implementação no commit
+[`6787eca`](https://github.com/0zzmandias/assembler/commit/6787eca137ef507a707ad945aeb4b4d596719004).
 
 Ambiente local: Debian GNU/Linux 13, Python 3.13.5.
 
@@ -1078,15 +1098,15 @@ Ambiente local: Debian GNU/Linux 13, Python 3.13.5.
 | `test_instructions.py` | 31 |
 | `test_parser.py` | 248 |
 | `test_encoder.py` | 1855 |
-| `test_files.py` | 36 |
+| `test_files.py` | 48 |
 | `test_symbol_table.py` | 99 |
 | `test_assembly.py` | 10 |
 | `test_cli.py` | 51 |
 | `test_assembler.py` | 53 |
-| `test_cli_execution.py` | 50 |
-| **Total** | **2529** |
+| `test_cli_execution.py` | 56 |
+| **Total** | **2547** |
 
-Os testes de integração incluem 21 casos destinados ao próprio script
+Os testes de integração incluem 27 casos destinados ao próprio script
 de comparação oficial, utilizando uma referência simulada e resultados
 binários conhecidos.
 
@@ -1096,9 +1116,17 @@ disponibilidade do Java e do montador oficial.
 As verificações abrangem comparações bem-sucedidas, entradas
 inexistentes, diretórios inadequados, falhas do montador, falhas da
 referência, saídas ausentes ou vazias e divergências entre binários.
-Também abrangem timeout simulado de subprocessos, alteração de cada
-cópia de trabalho, ausência do Bash no `PATH` e rejeição de diretório
-de trabalho dentro de um diretório de programas externo à instalação.
+
+Também abrangem timeout simulado de subprocessos e conferência do
+limite de 120 segundos configurado para sua execução, alteração do
+arquivo-fonte original ou de cada cópia de trabalho, ausência do Bash
+no `PATH` e rejeição de diretório de trabalho dentro de um diretório
+de programas externo à instalação.
+
+A apresentação segura dos diagnósticos do verificador é exercitada
+com caminhos contendo caracteres de controle e formatação, argumentos
+inválidos, mensagens externas recebidas por `stdout` e `stderr` e
+exibição do diretório de resultados.
 
 Também são verificadas divergências entre programas equivalentes
 mesmo quando cada programa individualmente coincide com sua
@@ -1110,8 +1138,11 @@ respectiva referência.
 | Ruff Formatter | 28 arquivos conformes |
 | Ruff Linter | Nenhuma violação |
 | mypy strict | 27 arquivos sem erros |
-| pytest | 2529 testes aprovados |
+| pytest | 2547 testes aprovados |
 | Cobertura global mínima de 95% | Aprovada |
+
+A execução local da suíte completa com cobertura, realizada durante
+a validação final, foi concluída em 10,95 segundos.
 
 ### 7.5. Cobertura de código
 
@@ -1125,13 +1156,13 @@ respectiva referência.
 | `main/__init__.py` | 0 | 0 | 100% |
 | `main/assembly.py` | 49 | 18 | 100% |
 | `main/cli.py` | 41 | 12 | 100% |
-| `main/files.py` | 46 | 8 | 100% |
+| `main/files.py` | 51 | 10 | 100% |
 | `parser/__init__.py` | 3 | 0 | 100% |
 | `parser/instructions.py` | 21 | 0 | 100% |
 | `parser/parser.py` | 115 | 40 | 100% |
 | `symbol_table/__init__.py` | 2 | 0 | 100% |
 | `symbol_table/symbol_table.py` | 24 | 6 | 100% |
-| **Total** | **395** | **94** | **100%** |
+| **Total** | **400** | **96** | **100%** |
 
 A cobertura é medida sobre o pacote de produção `hack_assembler`,
 incluindo linhas e ramificações.
@@ -1162,14 +1193,14 @@ Cada job verifica:
 7. Cobertura global mínima de 95%.
 
 Resultados da execução
-[46170937180](https://github.com/0zzmandias/assembler/actions/runs/46170937180),
-associada ao commit `5c660bc`:
+[46173255783](https://github.com/0zzmandias/assembler/actions/runs/46173255783),
+associada ao commit `6787eca`:
 
 | Python | Testes aprovados | Cobertura | Estado |
 |---|---:|---:|---|
-| 3.11.18 | 2529/2529 | 100% | Aprovado |
-| 3.12.16 | 2529/2529 | 100% | Aprovado |
-| 3.13.18 | 2529/2529 | 100% | Aprovado |
+| 3.11.18 | 2547/2547 | 100% | Aprovado |
+| 3.12.16 | 2547/2547 | 100% | Aprovado |
+| 3.13.18 | 2547/2547 | 100% | Aprovado |
 
 Todas as verificações do workflow foram aprovadas nas três versões.
 
@@ -1190,7 +1221,19 @@ Os arquivos são traduzidos separadamente, e os resultados são
 comparados byte a byte, sem normalização de espaços, terminadores ou
 qualquer outro conteúdo.
 
-A execução também verifica a preservação dos arquivos-fonte.
+A execução também verifica a preservação do arquivo-fonte original
+e das duas cópias de trabalho.
+
+Cada execução de um montador por meio de subprocesso possui um
+limite de 120 segundos. Falhas de execução, saídas ausentes ou vazias,
+alterações nos arquivos-fonte e divergências binárias são comunicadas
+como falhas de verificação.
+
+O verificador representa de forma visível caracteres Unicode das
+categorias `Cc`, `Cf`, `Cs`, `Zl` e `Zp` nos diagnósticos, erros de
+uso da interface e exibição do caminho do diretório de resultados.
+Essa política também abrange mensagens recebidas dos subprocessos,
+preservando a estrutura das mensagens apresentadas no terminal.
 
 Além das sete comparações com o montador oficial, o script compara
 diretamente os binários produzidos para os seguintes pares:
@@ -1350,10 +1393,18 @@ wc -l "$VERIFY_DIR"/reference/*.hack
 | **Total** | | **3/3** |
 
 As dez comparações foram aprovadas em 28 de novembro de 2026,
-com OpenJDK 21.0.13.1, na validação da implementação posteriormente
-publicada no commit `67b34e8`.
+com OpenJDK 21.0.13.1, durante a validação final do commit
+`6787eca`.
 
 O script retornou código de saída zero.
+
+Todas as comparações também foram repetidas independentemente
+com `diff`, confirmando a identidade dos arquivos binários.
+
+A integridade dos arquivos regulares existentes no diretório
+`projects/6` da instalação oficial foi verificada por manifestos
+SHA-256 produzidos antes e depois da execução. Os manifestos
+resultantes foram idênticos.
 
 As contagens de instruções correspondem aos tamanhos dos arquivos,
 considerando 16 caracteres binários e um terminador LF por palavra.
@@ -1364,8 +1415,8 @@ programas independentes, e não a um único programa carregado na ROM.
 ### 7.8. Validação funcional no CPU Emulator
 
 Além da equivalência binária, os sete arquivos produzidos pelo
-montador na validação registrada na seção 7.7 (commit `67b34e8`)
-foram executados no CPU Emulator oficial.
+montador na validação final registrada na seção 7.7
+(commit `6787eca`) foram executados no CPU Emulator oficial.
 
 Para abrir o emulador:
 
@@ -1400,6 +1451,10 @@ artefatos temporários, mantidos fora do repositório.
 Os testes da Etapa 1 foram reutilizados na validação do montador
 completo. Para as versões simbólicas, foram adaptados os nomes dos
 arquivos carregados e dos respectivos arquivos de saída e comparação.
+
+Na validação final, os sete scripts e seus respectivos arquivos
+de comparação foram reutilizados sem regeneração dos resultados
+esperados, utilizando os novos binários produzidos pelo montador.
 
 Todos os sete scripts foram executados com sucesso e apresentaram:
 
@@ -1475,20 +1530,27 @@ esperadas para um retângulo de largura 16 e altura 4, bem como
 As saídas do CPU Emulator foram idênticas aos respectivos arquivos
 de comparação, incluindo a conferência independente com `diff`.
 
-A verificação gráfica complementar, com RAM[0] igual a 128,
-confirmou a exibição do retângulo na tela Hack para `RectL` na
-Etapa 1 e para `Rect` na Etapa 2.
+A verificação gráfica complementar foi realizada para ambos os
+programas durante a validação final, utilizando sessões independentes
+do CPU Emulator.
+
+Em cada sessão, RAM[0] foi inicializada manualmente com o valor
+128, a velocidade foi ajustada para `Fast` e a animação foi
+desativada antes da execução.
+
+A exibição do retângulo vertical na tela Hack foi confirmada para
+os dois programas.
 
 **Resultado:** ambos aprovados mediante verificação da memória de
-vídeo e inspeção gráfica nas respectivas etapas.
+vídeo e inspeção gráfica.
 
 #### PongL e Pong
 
 Os dois programas foram submetidos a verificações automatizadas
 de estado e verificações gráficas complementares.
 
-Os arquivos de comparação utilizados na Etapa 2 reproduzem as
-amostras de estado validadas na Etapa 1 por meio de execuções
+Os arquivos de comparação utilizados na validação final reproduzem
+as amostras de estado validadas na Etapa 1 por meio de execuções
 separadas dos binários produzidos pelo montador deste projeto
 e pelo montador de referência.
 
@@ -1505,35 +1567,50 @@ que apresentaram valor zero nas quatro amostras.
 Os estados amostrados na execução de `PongL` e `Pong` coincidiram
 integralmente com os respectivos arquivos de comparação.
 
-Na verificação gráfica, o programa foi executado em uma nova sessão
-do CPU Emulator, com velocidade máxima e animação desativada.
+Na verificação gráfica final, cada programa foi executado em uma
+nova sessão do CPU Emulator, com velocidade máxima e animação
+desativada, sem inicialização manual de posições da RAM.
 
 A captura do teclado físico foi habilitada pelo controle situado
 abaixo da tela simulada.
 
-A verificação interativa confirmou a exibição do jogo, a movimentação
-da bola e a resposta da barra às setas do teclado para `PongL` na
-Etapa 1 e para `Pong` na Etapa 2.
+A verificação interativa confirmou a exibição da bola e da barra,
+bem como a resposta da barra às setas do teclado, para ambos
+os programas.
 
 A comparação de estados verifica a equivalência das amostras de
 execução, enquanto a verificação interativa confirma o comportamento
 observável do jogo.
 
 **Resultado:** ambos aprovados nas verificações automatizadas e
-interativas das respectivas etapas.
+interativas.
 
 #### Consolidado
 
-| Programa | Comparação binária | Validação funcional |
-|---|---|---|
-| Add | Aprovada | Aprovada |
-| MaxL | Aprovada | Aprovada |
-| Max | Aprovada | Aprovada |
-| RectL | Aprovada | Aprovada |
-| Rect | Aprovada | Aprovada |
-| PongL | Aprovada | Aprovada |
-| Pong | Aprovada | Aprovada |
-| **Total** | **7/7** | **7/7** |
+| Programa | Comparação binária | Validação funcional | Inspeção gráfica |
+|---|---|---|---|
+| Add | Aprovada | Aprovada | Não aplicável |
+| MaxL | Aprovada | Aprovada | Não aplicável |
+| Max | Aprovada | Aprovada | Não aplicável |
+| RectL | Aprovada | Aprovada | Aprovada |
+| Rect | Aprovada | Aprovada | Aprovada |
+| PongL | Aprovada | Aprovada | Aprovada |
+| Pong | Aprovada | Aprovada | Aprovada |
+| **Total** | **7/7** | **7/7** | **4/4** |
+
+Após as verificações automatizadas e gráficas no CPU Emulator,
+os sete arquivos binários produzidos pelo montador foram novamente
+comparados com os respectivos binários de referência.
+
+Todas as comparações permaneceram idênticas.
+
+Um novo manifesto SHA-256 dos arquivos regulares existentes no
+diretório `projects/6` também foi produzido após a conclusão das
+verificações no emulador. A comparação com o manifesto anterior
+à validação oficial confirmou a preservação desses arquivos.
+
+O diretório de trabalho do repositório permaneceu limpo durante
+a validação oficial e funcional.
 
 ### 7.9. Limitações da validação
 
@@ -1562,7 +1639,7 @@ As duas etapas são identificadas por versões sucessivas do montador:
 | Tag | Escopo | Estado |
 |---|---|---|
 | [`etapa1`](https://github.com/0zzmandias/assembler/tree/etapa1) | Montador sem símbolos | Publicada |
-| `etapa2` | Montador completo com símbolos | Implementado e testado; publicação prevista após auditoria |
+| `etapa2` | Montador completo com símbolos | Implementado e validado; publicação prevista após consolidação documental |
 
 A tag `etapa1` identifica o commit
 [`dd8f130`](https://github.com/0zzmandias/assembler/commit/dd8f130717336c837323fa966a7ea8201263c922).
@@ -1571,11 +1648,23 @@ Os resultados da primeira etapa incluem 2341 testes automatizados,
 100% de cobertura de produção, quatro comparações com o montador
 oficial e quatro verificações funcionais no CPU Emulator.
 
-Os resultados automatizados e de integração contínua do montador
-completo correspondem ao commit `5c660bc`. As comparações com o
-montador oficial e a validação funcional no CPU Emulator registradas
-nas seções 7.7 e 7.8 correspondem ao commit `67b34e8`; a repetição
-dessas verificações na revisão final integra o encerramento técnico.
+A validação técnica final do montador completo foi realizada em
+28 de novembro de 2026, sobre o commit
+[`6787eca`](https://github.com/0zzmandias/assembler/commit/6787eca137ef507a707ad945aeb4b4d596719004).
+
+Os resultados dessa revisão incluem:
+
+- 2547 testes automatizados aprovados.
+- 100% de cobertura das 400 instruções de código e 96 ramificações
+  do pacote de produção.
+- Integração contínua aprovada em Python 3.11, 3.12 e 3.13.
+- Sete comparações binárias com o montador oficial aprovadas.
+- Três comparações de equivalência entre programas com e sem
+  símbolos aprovadas.
+- 55054 palavras binárias e 935918 bytes comparados com a referência.
+- Sete verificações automatizadas no CPU Emulator aprovadas.
+- Quatro verificações gráficas complementares aprovadas.
+- Integridade dos arquivos oficiais e dos binários gerados preservada.
 
 As tags identificam revisões específicas do código, preservando
 as versões validadas de cada etapa.
@@ -1596,5 +1685,5 @@ as versões validadas de cada etapa.
 
 ## 🎥 Vídeo de Apresentação
 
-O vídeo de apresentação será disponibilizado após o encerramento
-técnico e a validação final do montador.
+O vídeo de apresentação será disponibilizado após sua gravação
+e publicação.
