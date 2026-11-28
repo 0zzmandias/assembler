@@ -27,6 +27,61 @@ _ADD_EXPECTED = (
 )
 _OLD_OUTPUT = b"0000000000000001\n"
 
+# Independent reference values from the Hack C-instruction specification.
+_EXPECTED_COMP_BITS = {
+    "0": 0b0101010,
+    "1": 0b0111111,
+    "-1": 0b0111010,
+    "D": 0b0001100,
+    "A": 0b0110000,
+    "!D": 0b0001101,
+    "!A": 0b0110001,
+    "-D": 0b0001111,
+    "-A": 0b0110011,
+    "D+1": 0b0011111,
+    "A+1": 0b0110111,
+    "D-1": 0b0001110,
+    "A-1": 0b0110010,
+    "D+A": 0b0000010,
+    "D-A": 0b0010011,
+    "A-D": 0b0000111,
+    "D&A": 0b0000000,
+    "D|A": 0b0010101,
+    "M": 0b1110000,
+    "!M": 0b1110001,
+    "-M": 0b1110011,
+    "M+1": 0b1110111,
+    "M-1": 0b1110010,
+    "D+M": 0b1000010,
+    "D-M": 0b1010011,
+    "M-D": 0b1000111,
+    "D&M": 0b1000000,
+    "D|M": 0b1010101,
+}
+
+# Each tuple index is the expected numeric value of the three-bit field.
+_DEST_MNEMONICS: tuple[str | None, ...] = (
+    None,
+    "M",
+    "D",
+    "MD",
+    "A",
+    "AM",
+    "AD",
+    "AMD",
+)
+
+_JUMP_MNEMONICS: tuple[str | None, ...] = (
+    None,
+    "JGT",
+    "JEQ",
+    "JGE",
+    "JLT",
+    "JNE",
+    "JLE",
+    "JMP",
+)
+
 
 @pytest.mark.parametrize("line_ending", ["\n", "\r\n", "\r"])
 @pytest.mark.parametrize("bom", [False, True])
@@ -116,6 +171,49 @@ def test_rom_capacity_is_accepted(tmp_path: Path) -> None:
     output = assemble(source)
 
     assert output.read_bytes() == b"0000000000000000\n1110110000010000\n" * 16384
+    assert source.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {source, output}
+
+
+def test_all_numeric_a_instructions(tmp_path: Path) -> None:
+    source = tmp_path / "AllA.asm"
+    original = "".join(f"@{address}\n" for address in range(32768)).encode("ascii")
+    expected = "".join(f"{address:016b}\n" for address in range(32768)).encode("ascii")
+    source.write_bytes(original)
+
+    output = assemble(source)
+
+    assert output == source.with_suffix(".hack")
+    assert output.read_bytes() == expected
+    assert source.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {source, output}
+
+
+def test_all_canonical_c_instructions(tmp_path: Path) -> None:
+    source = tmp_path / "AllC.asm"
+    instructions: list[str] = []
+    words: list[str] = []
+
+    for comp, comp_bits in _EXPECTED_COMP_BITS.items():
+        for dest_bits, dest in enumerate(_DEST_MNEMONICS):
+            for jump_bits, jump in enumerate(_JUMP_MNEMONICS):
+                prefix = f"{dest}=" if dest is not None else ""
+                suffix = f";{jump}" if jump is not None else ""
+                instructions.append(f"{prefix}{comp}{suffix}\n")
+
+                word = (0b111 << 13) | (comp_bits << 6) | (dest_bits << 3) | jump_bits
+                words.append(f"{word:016b}\n")
+
+    assert len(instructions) == len(set(instructions)) == 1792
+    assert len(words) == len(set(words)) == 1792
+    original = "".join(instructions).encode("ascii")
+    expected = "".join(words).encode("ascii")
+    source.write_bytes(original)
+
+    output = assemble(source)
+
+    assert output == source.with_suffix(".hack")
+    assert output.read_bytes() == expected
     assert source.read_bytes() == original
     assert set(tmp_path.iterdir()) == {source, output}
 
