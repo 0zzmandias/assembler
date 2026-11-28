@@ -2,13 +2,17 @@
 
 from enum import Enum
 from types import MappingProxyType
+from typing import cast
 
 import pytest
 
 from hack_assembler.isa import (
     DESTINATION_ALIASES,
     MAX_A_ADDRESS,
+    MAX_VARIABLE_ADDRESS,
     MIN_A_ADDRESS,
+    MIN_VARIABLE_ADDRESS,
+    PREDEFINED_SYMBOLS,
     ROM_CAPACITY,
     Comp,
     Dest,
@@ -271,3 +275,67 @@ def test_mnemonic_types_are_independent() -> None:
     assert not isinstance(Comp.D, Dest)
     assert not isinstance(Jump.JMP, Comp)
     assert not isinstance(Dest.D, str)
+
+
+def test_predefined_symbols() -> None:
+    assert dict(PREDEFINED_SYMBOLS) == {
+        "R0": 0,
+        "R1": 1,
+        "R2": 2,
+        "R3": 3,
+        "R4": 4,
+        "R5": 5,
+        "R6": 6,
+        "R7": 7,
+        "R8": 8,
+        "R9": 9,
+        "R10": 10,
+        "R11": 11,
+        "R12": 12,
+        "R13": 13,
+        "R14": 14,
+        "R15": 15,
+        "SP": 0,
+        "LCL": 1,
+        "ARG": 2,
+        "THIS": 3,
+        "THAT": 4,
+        "SCREEN": 16384,
+        "KBD": 24576,
+    }
+    assert len(PREDEFINED_SYMBOLS) == 23
+
+
+def test_predefined_symbols_are_read_only() -> None:
+    assert isinstance(PREDEFINED_SYMBOLS, MappingProxyType)
+    original = dict(PREDEFINED_SYMBOLS)
+    # Deliberately bypass the static read-only contract to test runtime protection.
+    symbols = cast(dict[str, int], PREDEFINED_SYMBOLS)
+
+    with pytest.raises(TypeError):
+        symbols["R0"] = 99
+
+    with pytest.raises(TypeError):
+        symbols["NEW"] = 16
+
+    with pytest.raises(TypeError):
+        del symbols["SCREEN"]
+
+    assert dict(PREDEFINED_SYMBOLS) == original
+
+
+def test_variable_address_limits() -> None:
+    assert MIN_VARIABLE_ADDRESS == 16
+    assert MAX_VARIABLE_ADDRESS == 16383
+    assert MAX_VARIABLE_ADDRESS - MIN_VARIABLE_ADDRESS + 1 == 16368
+    assert MIN_A_ADDRESS <= MIN_VARIABLE_ADDRESS
+    assert MIN_VARIABLE_ADDRESS <= MAX_VARIABLE_ADDRESS
+    assert MAX_VARIABLE_ADDRESS <= MAX_A_ADDRESS
+    assert MIN_VARIABLE_ADDRESS == PREDEFINED_SYMBOLS["R15"] + 1
+    assert MAX_VARIABLE_ADDRESS == PREDEFINED_SYMBOLS["SCREEN"] - 1
+
+
+def test_predefined_addresses_are_outside_variable_allocation_region() -> None:
+    for address in PREDEFINED_SYMBOLS.values():
+        assert MIN_A_ADDRESS <= address <= MAX_A_ADDRESS
+        assert not MIN_VARIABLE_ADDRESS <= address <= MAX_VARIABLE_ADDRESS

@@ -53,5 +53,13 @@ class AssemblyError(AssemblerError):
     """Indicate a failure while assembling parsed instructions."""
 
 
+class SymbolConflictError(AssemblyError):
+    """Indicate an attempt to register an already defined symbol."""
+
+
+class SymbolResolutionError(AssemblyError):
+    """Indicate a missing symbol, invalid symbol address, or allocation failure."""
+
+
 class FileAccessError(AssemblerError):
     """Indicate a failure while accessing or publishing a file."""

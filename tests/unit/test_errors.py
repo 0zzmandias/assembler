@@ -10,6 +10,8 @@ from hack_assembler.errors import (
     AssemblyError,
     EncodingError,
     FileAccessError,
+    SymbolConflictError,
+    SymbolResolutionError,
 )
 
 
@@ -21,6 +23,8 @@ from hack_assembler.errors import (
         EncodingError,
         AssemblyError,
         FileAccessError,
+        SymbolConflictError,
+        SymbolResolutionError,
     ],
 )
 def test_error_without_source_context(
@@ -44,6 +48,8 @@ def test_error_without_source_context(
         EncodingError,
         AssemblyError,
         FileAccessError,
+        SymbolConflictError,
+        SymbolResolutionError,
     ],
 )
 def test_error_with_complete_source_context(
@@ -108,6 +114,8 @@ def test_empty_source_text_is_preserved() -> None:
         EncodingError,
         AssemblyError,
         FileAccessError,
+        SymbolConflictError,
+        SymbolResolutionError,
     ],
 )
 def test_specialized_errors_can_be_caught_by_base_type(
@@ -130,9 +138,11 @@ def test_specialized_errors_are_distinct() -> None:
         EncodingError,
         AssemblyError,
         FileAccessError,
+        SymbolConflictError,
+        SymbolResolutionError,
     }
 
-    assert len(error_types) == 4
+    assert len(error_types) == 6
 
     for error_type in error_types:
         assert error_type is not AssemblerError
@@ -150,3 +160,43 @@ def test_error_preserves_explicit_exception_cause() -> None:
 
     assert caught.value.__cause__ is original_error
     assert caught.value.path == Path("Example.asm")
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [SymbolConflictError, SymbolResolutionError],
+)
+def test_symbol_errors_specialize_assembly_error(
+    error_type: type[AssemblyError],
+) -> None:
+    with pytest.raises(AssemblyError) as caught:
+        raise error_type("symbol failure")
+
+    assert type(caught.value) is error_type
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [SymbolConflictError, SymbolResolutionError],
+)
+def test_symbol_errors_preserve_context_and_cause(
+    error_type: type[AssemblyError],
+) -> None:
+    original = error_type("symbol failure")
+    path = Path("Example.asm")
+
+    with pytest.raises(AssemblyError) as caught:
+        raise error_type(
+            original.message,
+            path=path,
+            line_number=3,
+            source_text="@counter",
+        ) from original
+
+    assert type(caught.value) is error_type
+    assert caught.value.message == original.message
+    assert caught.value.path == path
+    assert caught.value.line_number == 3
+    assert caught.value.source_text == "@counter"
+    assert caught.value.__cause__ is original
+    assert original.path is None

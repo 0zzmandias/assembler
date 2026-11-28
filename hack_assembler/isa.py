@@ -12,6 +12,22 @@ from typing import Final
 MIN_A_ADDRESS: Final[int] = 0
 MAX_A_ADDRESS: Final[int] = 32767
 ROM_CAPACITY: Final[int] = 32768
+MIN_VARIABLE_ADDRESS: Final[int] = 16
+MAX_VARIABLE_ADDRESS: Final[int] = 16383
+
+# Automatic variable allocation excludes the predefined memory-mapped regions.
+PREDEFINED_SYMBOLS: Final[Mapping[str, int]] = MappingProxyType(
+    {
+        **{f"R{index}": index for index in range(16)},
+        "SP": 0,
+        "LCL": 1,
+        "ARG": 2,
+        "THIS": 3,
+        "THAT": 4,
+        "SCREEN": 16384,
+        "KBD": 24576,
+    }
+)
 
 
 class Dest(Enum):
