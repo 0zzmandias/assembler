@@ -1639,7 +1639,7 @@ As duas etapas são identificadas por versões sucessivas do montador:
 | Tag | Escopo | Estado |
 |---|---|---|
 | [`etapa1`](https://github.com/0zzmandias/assembler/tree/etapa1) | Montador sem símbolos | Publicada |
-| `etapa2` | Montador completo com símbolos | Implementado e validado; publicação prevista após consolidação documental |
+| [`etapa2`](https://github.com/0zzmandias/assembler/tree/etapa2) | Montador completo com símbolos | Publicada |
 
 A tag `etapa1` identifica o commit
 [`dd8f130`](https://github.com/0zzmandias/assembler/commit/dd8f130717336c837323fa966a7ea8201263c922).
@@ -1666,6 +1666,11 @@ Os resultados dessa revisão incluem:
 - Quatro verificações gráficas complementares aprovadas.
 - Integridade dos arquivos oficiais e dos binários gerados preservada.
 
+A tag `etapa2` identifica o commit
+[`694ce56`](https://github.com/0zzmandias/assembler/commit/694ce56f17094d9617b4f16abbc46d09ef475c0f),
+posterior à validação técnica final e restrito à atualização do README.
+O código e os testes permanecem os mesmos da revisão validada.
+
 As tags identificam revisões específicas do código, preservando
 as versões validadas de cada etapa.
 
@@ -1685,5 +1690,4 @@ as versões validadas de cada etapa.
 
 ## 🎥 Vídeo de Apresentação
 
-O vídeo de apresentação será disponibilizado após sua gravação
-e publicação.
+[Assistir ao vídeo de apresentação no YouTube](https://youtu.be/Vr-ClN3L7KQ).
